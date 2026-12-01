@@ -4,6 +4,8 @@ Your next gear upgrade for every slot, and step by step how to get it. For WoW F
 
 [CurseForge](https://www.curseforge.com/wow/addons/gear-herald) · [Releases](https://github.com/racha/gear-herald/releases) · [Issues](https://github.com/racha/gear-herald/issues)
 
+![Gear Herald](media/00-overview.jpg)
+
 **Gear Herald finds the gear upgrades for your level and spec, and tells you exactly how to get them.**
 
 Press **C** and open the Gear Herald tab in the Character window. Every slot lists its best upgrades with the gain over what you wear, where each one comes from and how much effort it takes. Click one to see why it's better and how to get it: the quest chain step by step, who drops it and where, the vendor, the recipe or the Auction House. **Show on map** sets a waypoint.
@@ -23,6 +25,24 @@ Press **C** and open the Gear Herald tab in the Character window. Every slot lis
 - **Controller support** for the Gamepad UI: R1 from the last Character tab, the D-pad, A/B/X/Y and the right stick.
 - **Only this zone:** shows what you can get where you are, or what drops in the dungeon you're in.
 - **Stat weights:** a Default set tuned against six gear guides and sims, or edit your own for your spec.
+
+## Screenshots
+
+![Upgrades for every slot](media/01-upgrades.jpg)
+
+![How to get it, step by step](media/02-how-to-get-it.jpg)
+
+![Track it and follow the steps](media/03-track.jpg)
+
+![Upgrades on every tooltip](media/04-tooltips.jpg)
+
+![Auction House Upgrades tab](media/05-auction-house.jpg)
+
+![Show on map](media/06-show-on-map.jpg)
+
+![A short tour to start](media/07-tour.jpg)
+
+![Your rules](media/08-settings.jpg)
 
 ## How to use
 
