@@ -1,0 +1,363 @@
+-- Tracker store: add / remove / cap, source keys, source choice, blocks and the done check (in bags or worn).
+-- lua tests/track_spec.lua
+local here = (arg and arg[0] or ""):match("^(.*)[/\\]") or "."
+local bags, worn, combat = {}, {}, false
+function time() return 1000 end
+function InCombatLockdown() return combat end
+local item = {
+	GetItemInfo = function() return nil end, RequestLoadItemDataByID = function() end,
+	GetItemCount = function(id, bank)
+		assert(bank == false, "the bank is not the bags")
+		return bags[id] or 0
+	end,
+	IsEquippedItem = function(id) return worn[id] == true end,
+}
+local items = {
+	[10] = { src = { { t = "drop", id = 644, zone = 1 }, { t = "quest", id = 166, lvl = 20 } } },
+	[11] = { src = { { t = "vendor", id = 167 } } },
+}
+local W = dofile(here .. "/wow.lua")(here .. "/..", { item = item, items = items })
+assert(loadfile(here .. "/../Track.lua"))("GearHerald", W.ns)
+W.login()
+local ns = W.ns
+local Track = ns.Track
+
+local changed, obtained = 0, {}
+ns.On("EG_TRACK_CHANGED", function() changed = changed + 1 end)
+ns.On("EG_GEAR_OBTAINED", function(id, entry) obtained[#obtained + 1] = { id = id, entry = entry } end)
+local function row(id, slot, gain) return { itemID = id, slot = slot or 1, src = { t = "quest", id = 166 }, gain = gain or 24.4 } end
+
+-- Add: one entry, stored on the character, one message; again is refused; the cap is 5.
+assert(Track.CAP == 5 and not Track.Full() and not Track.Has(1))
+assert(Track.Add(row(1)) == true and changed == 1 and Track.Has(1))
+local first = Track.List()[1]
+assert(first.id == 1 and first.slot == 1 and first.src == "quest:166" and first.added == 1000 and first.gain == 24)
+assert(Track.List() == ns.Char().tracked, "saved with the character")
+local ok, why = Track.Add(row(1))
+assert(ok == false and why == "tracked" and changed == 1, "no second entry, no message")
+for id = 2, 5 do assert(Track.Add(row(id)) == true) end
+assert(Track.Full() and changed == 5)
+ok, why = Track.Add(row(6))
+assert(ok == false and why == "full" and #Track.List() == 5 and changed == 5)
+
+-- Remove: by id, once, oldest stay on top.
+assert(Track.Remove(3) == true and changed == 6 and not Track.Has(3) and not Track.Full())
+assert(Track.Remove(3) == false and changed == 6)
+local ids = {}
+for i, e in ipairs(Track.List()) do ids[i] = e.id end
+assert(table.concat(ids, ",") == "1,2,4,5")
+
+-- An item already in the bags or worn is not tracked, and the answer says so.
+bags[7] = 1
+ok, why = Track.Add(row(7))
+assert(ok == false and why == "owned" and not Track.Has(7))
+bags[7], worn[8] = nil, true
+ok, why = Track.Add(row(8))
+assert(ok == false and why == "owned" and not Track.Has(8))
+worn[8] = nil
+-- The saved bank snapshot counts as owned too (the client's own count leaves the bank out).
+ns.Char().bank = { "|Hitem:12|h" }
+ns.Fire("EG_BANK_CHANGED")
+ok, why = Track.Add(row(12))
+assert(ok == false and why == "owned" and not Track.Has(12), "in the bank")
+ns.Char().bank = {}
+ns.Fire("EG_BANK_CHANGED")
+assert(Track.Add(row(12)) and Track.Remove(12), "bank emptied")
+-- An empty slot stores no gain.
+Track.Remove(1)
+Track.Add({ itemID = 9, slot = 2, src = { t = "vendor", id = 167 }, gain = 99, empty = true })
+assert(Track.List()[#Track.List()].gain == nil and Track.List()[#Track.List()].src == "vendor:167")
+Track.Remove(9)
+for _, e in ipairs({ 2, 4, 5 }) do Track.Remove(e) end
+assert(#Track.List() == 0)
+
+-- Key: type and id (npc, quest giver, object, profession), 0 without one.
+assert(Track.Key({ t = "quest", id = 166 }) == "quest:166" and Track.Key({ t = "drop", id = 644 }) == "drop:644")
+assert(Track.Key({ t = "vendor", id = 167 }) == "vendor:167" and Track.Key({ t = "object", id = 50 }) == "object:50")
+assert(Track.Key({ t = "craft", prof = 164 }) == "craft:164" and Track.Key({ t = "ah", cost = 5 }) == "ah:0")
+assert(Track.Key({ t = "world" }) == "world:0" and Track.Key({ t = "bag" }) == "bag:0" and Track.Key({ t = "unknown" }) == "unknown:0")
+
+-- Pick.
+local function ctx(o)
+	o = o or {}
+	return { level = 20, playerLevel = 20, faction = "Alliance", done = o.done or {}, owned = o.owned, skills = {}, standing = {} }
+end
+local quest, drop, vendor = { t = "quest", id = 166, lvl = 20 }, { t = "drop", id = 644, zone = 1 }, { t = "vendor", id = 167 }
+local pick, moved = Track.Pick({ src = "drop:644" }, { quest, drop, vendor }, ctx())
+assert(pick == drop and moved == false, "the tracked source is kept though the vendor is easier")
+
+ns.db.prefs.src.quest = "never"
+pick, moved = Track.Pick({ src = "quest:166" }, { quest, vendor }, ctx())
+assert(pick == quest and moved == false, "Never in the settings does not unpick a tracked source")
+ns.db.prefs.src.quest = "normal"
+
+pick, moved = Track.Pick({ src = "quest:166" }, { quest, drop }, ctx({ done = { [166] = true } }))
+assert(pick.t == "drop" and moved == true, "the quest was turned in without the item: the next valid source")
+
+local horde = { t = "vendor", id = 1, fac = 2 }
+pick, moved = Track.Pick({ src = "vendor:1" }, { horde, drop }, ctx())
+assert(pick.t == "drop" and moved == true, "other faction skipped, though it was the tracked one")
+pick = Track.Pick({}, { horde, vendor }, ctx())
+assert(pick.id == 167, "other faction never picked")
+
+pick, moved = Track.Pick({ src = "ah:0" }, { drop }, ctx())
+assert(pick.t == "drop" and moved == true, "the AH listing is gone from the cache")
+pick, moved = Track.Pick({ src = "ah:0" }, {}, ctx())
+assert(pick.t == "unknown" and moved == true, "nothing at all")
+pick, moved = Track.Pick({ src = "ah:0" }, {}, ctx({ owned = true }))
+assert(pick.t == "bag" and moved == true, "nothing, but owned")
+pick, moved = Track.Pick({ src = "unknown:0" }, {}, ctx())
+assert(pick.t == "unknown" and moved == false, "already on the fallback")
+pick, moved = Track.Pick({ src = "quest:166" }, { quest }, ctx({ done = { [166] = true } }))
+assert(pick.t == "unknown" and moved == true, "the only source is a done quest")
+
+-- Blocks: none without entries; steps = {} without CharDetail; gain text; the old way dying re-picks once.
+assert(#Track.Blocks() == 0)
+ns.CharPage = { SlotName = function(slot) return slot == 1 and "Head" or "Neck" end }
+changed = 0
+Track.Add({ itemID = 10, slot = 1, src = { t = "ah", cost = 50 }, gain = 24 })
+Track.Add({ itemID = 11, slot = 2, src = { t = "vendor", id = 167 }, gain = 0, empty = true })
+changed = 0
+local blocks = Track.Blocks()
+assert(#blocks == 2 and blocks[1].id == 10 and blocks[2].id == 11, "tracking order")
+assert(blocks[1].gainText == "Head +24%" and blocks[2].gainText == "Neck New" and blocks[1].stale == false)
+assert(blocks[1].steps and #blocks[1].steps == 0 and blocks[1].owned == false and blocks[1].equipped == false and blocks[1].complete == false)
+assert(Track.List()[1].src == "quest:166" and changed == 1, "the AH key died with the cache: re-picked, announced once")
+assert(blocks[1].kind == "quest", blocks[1].kind)
+assert(W.said("An item: the old way is gone, now via"), "told once")
+local told = #W.lines
+Track.Blocks()
+assert(changed == 1 and #W.lines == told, "stable on the second look")
+
+-- With CharDetail: its steps and label are used; the live verdict drives the gain text and "no longer an upgrade".
+local seen
+ns.CharDetail = {
+	Env = function(r) return { for_item = r.itemID } end,
+	Steps = function(src, r, e)
+		seen = { src = src, row = r, env = e }
+		return { kind = "dungeon", label = "Dungeon", steps = { { text = "Kill it", state = "current" } } }
+	end,
+}
+blocks = Track.Blocks()
+assert(blocks[1].kind == "dungeon" and blocks[1].label == "Dungeon" and blocks[1].steps[1].text == "Kill it")
+assert(seen.row.itemID == 11 and seen.env.for_item == 11 and seen.src.t == "vendor", "steps built per entry")
+ns.CharDetail.Steps = function() error("boom") end
+blocks = Track.Blocks()
+assert(#blocks == 2 and #blocks[1].steps == 0, "a failing builder never breaks the list")
+ns.CharDetail = nil
+local verdict = { upgrade = false, gain = -3 }
+ns.Score.ForLink = function() return verdict end
+assert(Track.Blocks()[1].stale == true and Track.Blocks()[1].gainText == "Head +24%", "stale keeps the stored gain")
+verdict = { upgrade = true, gain = 31.6, empty = false }
+assert(Track.Blocks()[1].gainText == "Head +32%" and not Track.Blocks()[1].stale)
+bags[10] = 1
+verdict = { upgrade = false }
+assert(Track.Blocks()[1].stale == false and Track.Blocks()[1].owned == true and Track.Blocks()[1].complete == true, "owned is never stale")
+bags[10] = nil
+ns.Score.ForLink = function() return nil end
+
+-- Check: nothing to do while the items are elsewhere; in bags = done: removed at once, event once, no chat line.
+local lines = #W.lines
+changed = 0
+W.fire("BAG_UPDATE_DELAYED")
+assert(#obtained == 0 and changed == 0 and #Track.List() == 2)
+bags[10] = 1
+W.fire("BAG_UPDATE_DELAYED")
+assert(not Track.Has(10) and Track.Has(11) and changed == 1 and #obtained == 1 and #W.lines == lines)
+assert(obtained[1].id == 10 and obtained[1].entry.id == 10 and obtained[1].entry.slot == 1 and obtained[1].entry.gain == 24 and obtained[1].entry.gainText == "Head +24%")
+W.fire("BAG_UPDATE_DELAYED")
+assert(#obtained == 1 and changed == 1, "once")
+
+-- Worn directly (never in the bags) counts the same; so does a login with the item already there.
+worn[11] = true
+W.fire("PLAYER_EQUIPMENT_CHANGED", 2)
+assert(#Track.List() == 0 and #obtained == 2 and obtained[2].id == 11 and obtained[2].entry.gainText == "Neck New")
+Track.Add(row(12))
+bags[12] = nil
+bags[13] = 1
+Track.List()[#Track.List() + 1] = { id = 13, slot = 3, added = 1 }
+W.fire("PLAYER_ENTERING_WORLD")
+assert(#Track.List() == 1 and Track.Has(12) and #obtained == 3 and obtained[3].id == 13)
+Track.Remove(12)
+
+-- Bags -> gone before the next check: the item is still tracked (the check only looks at now).
+Track.Add(row(14))
+bags[14] = nil
+W.fire("BAG_UPDATE_DELAYED")
+assert(Track.Has(14) and #obtained == 3)
+Track.Remove(14)
+
+-- In combat the announcement waits for the end of it, in order; the entries leave the list at once.
+combat = true
+Track.Add(row(15))
+Track.Add(row(16, 2))
+bags[15], bags[16] = 1, 1
+W.fire("BAG_UPDATE_DELAYED")
+assert(#Track.List() == 0 and #obtained == 3, "held")
+combat = false
+W.fire("PLAYER_REGEN_ENABLED")
+assert(#obtained == 5 and obtained[4].id == 15 and obtained[5].id == 16 and obtained[5].entry.gainText == "Neck +24%")
+W.fire("PLAYER_REGEN_ENABLED")
+assert(#obtained == 5, "sent once")
+
+-- A secret character name has no saved store: the list lives for the session.
+issecretvalue = function(v) return v == "Ann" end
+assert(ns.Char() == nil)
+assert(Track.Add(row(20)) == true and Track.Has(20) and #Track.List() == 1 and Track.Remove(20) and #Track.List() == 0)
+issecretvalue = nil
+
+-- Zone alerts: Track.Here is pure; the events announce once per item per visit, in chat and as EG_TRACKED_HERE.
+local Z = dofile(here .. "/wow.lua")(here .. "/..", {
+	items = {
+		[30] = { src = { { t = "quest", id = 5, lvl = 10 }, { t = "drop", id = 100, zone = 1 } } },
+		[31] = { src = { { t = "drop", id = 101, zone = 291 } } },
+		[32] = { src = { { t = "drop", id = 102, zone = 2 } } },
+		[33] = { src = { { t = "drop", id = 103, zone = 1, fac = 2 } } },
+		[34] = { src = { { t = "drop", id = 104, zone = 1, cls = 2 } } },
+	},
+	zones = { [1] = { cont = 1 }, [2] = { cont = 1 }, [291] = { cont = 1, inst = true, ent = { 1 } } },
+})
+local at, zcombat = 1, false
+C_Map = { GetBestMapForUnit = function() return at end }
+function InCombatLockdown() return zcombat end
+C_Item = { GetItemInfo = function() return nil end, RequestLoadItemDataByID = function() end, GetItemCount = function() return 0 end, IsEquippedItem = function() return false end }
+Z.ns.Npcs = { [100] = { n = "Edwin VanCleef" } }
+assert(loadfile(here .. "/../Track.lua"))("GearHerald", Z.ns)
+Z.login()
+local zns, zTrack = Z.ns, Z.ns.Track
+local alerts = {}
+zns.On("EG_TRACKED_HERE", function(id, entry, src, text) alerts[#alerts + 1] = { id = id, entry = entry, src = src, text = text } end)
+local function inZone(zone, faction) return { zone = zone, faction = faction or "Alliance", class = "WARRIOR", done = {} } end
+local function ids(hits)
+	local out = {}
+	for i, h in ipairs(hits) do out[i] = h.entry.id end
+	return table.concat(out, ",")
+end
+for id = 30, 34 do zTrack.List()[#zTrack.List() + 1] = { id = id, slot = 1, added = 1, src = id == 30 and "quest:5" or nil } end
+
+assert(ids(zTrack.Here(inZone(1))) == "30,31", "zone 1: the drop there and the instance entered from it; the other faction and the class-locked drop miss")
+assert(zTrack.Here(inZone(1))[1].src.id == 100 and zTrack.Here(inZone(1))[1].entry == zTrack.List()[1], "a tracked quest source with no place does not hide the drop here")
+assert(ids(zTrack.Here(inZone(2))) == "32", "another zone lists only what is there")
+assert(ids(zTrack.Here(inZone(291))) == "31", "inside the instance")
+assert(ids(zTrack.Here(inZone(1, "Horde"))) == "30,31,33", "other faction swaps")
+assert(zTrack.Here(inZone(nil))[1] == nil and zTrack.Here(inZone(99))[1] == nil, "no zone or an unlisted one: nothing")
+local done = inZone(1)
+done.done = { [5] = true }
+assert(ids(zTrack.Here(done)) == "30,31", "a done quest source is skipped, the drop still counts")
+
+-- Events: once per visit; leaving clears it; the pref off silences it; combat waits.
+at, alerts = 1, {}
+zns.Fire("PLAYER_ENTERING_WORLD")
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+local ours = {}
+for _, a in ipairs(alerts) do ours[#ours + 1] = a.id end
+table.sort(ours)
+assert(table.concat(ours, ",") == "30,31", table.concat(ours, ",") .. " once each, not twice")
+assert(alerts[1].text and alerts[1].src.zone, "text and source ride along")
+local text30
+for _, a in ipairs(alerts) do if a.id == 30 then text30 = a.text end end
+assert(text30 == "drops from Edwin VanCleef", text30)
+assert(Z.said("Tracked gear here: item 30 %(drops from Edwin VanCleef%)"), "one chat line")
+local said = #Z.lines
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+assert(#alerts == 2 and #Z.lines == said, "still in the zone: nothing more")
+
+at = 291
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+assert(#alerts == 2, "entrance to inside the instance is the same visit")
+at = 2
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+assert(#alerts == 3 and alerts[3].id == 32, "another zone: its own item")
+at = 1
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+assert(#alerts == 5, "left and came back: announced again")
+
+zns.db.prefs.alertZone = false
+at = 2
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+at = 1
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+assert(#alerts == 5, "pref off: silent")
+zns.db.prefs.alertZone = true
+
+at = nil
+zns.Fire("PLAYER_ENTERING_WORLD")
+at = 1
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+assert(#alerts == 5, "a load screen with no map does not forget the visit")
+
+at = 2
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+at, zcombat = 1, true
+alerts, said = {}, #Z.lines
+zns.Fire("ZONE_CHANGED_NEW_AREA")
+assert(#alerts == 0 and #Z.lines == said, "held in combat")
+zcombat = false
+Z.fire("PLAYER_REGEN_ENABLED")
+assert(#alerts == 2 and #Z.lines == said + 2, "announced after combat")
+Z.fire("PLAYER_REGEN_ENABLED")
+assert(#alerts == 2, "once")
+
+-- Never a frame: this file builds none.
+local frames = #W.frames
+assert(loadfile(here .. "/../Track.lua"))("GearHerald", { On = function() end, Fire = function() end })
+assert(#W.frames == frames)
+
+-- EG_SHOW_ITEM on the character page: a fake CharacterFrame with every frame method a no-op.
+local P = dofile(here .. "/wow.lua")(here .. "/..", {})
+local shown, calls = {}, {}
+local function fake(on)
+	local f = {}
+	shown[f] = on or false
+	local own = {
+		Show = function(self) shown[self] = true end, Hide = function(self) shown[self] = false end,
+		SetShown = function(self, v) shown[self] = not not v end, IsShown = function(self) return shown[self] end,
+		IsMouseOver = function() return false end, IsRightPaneCollapsed = function() return false end,
+		CreateTexture = function() return fake() end, CreateFontString = function() return fake() end, CreateMaskTexture = function() return fake() end,
+		GetFrameStrata = function() return "HIGH" end, GetNumPoints = function() return 0 end, GetChildren = function() end,
+	}
+	return setmetatable(f, { __index = function(_, k) return own[k] or function() return 0 end end })
+end
+local character = fake(true)
+character.LeftPaneHost, character.RightPaneHost, character.TitleContainer = fake(true), fake(true), fake(true)
+character.ModeTabs = false
+CharacterFrame, PaperDollFrame, CharacterStatsPaneScrollBox, PaperDollSidebarTabs = character, fake(), fake(), fake()
+CreateFrame = function() return fake() end
+hooksecurefunc = function() end
+CreateScrollBoxListLinearView, CreateAnchor, CreateDataProvider = function() return fake() end, function() return {} end, function(t) return t end
+ScrollUtil, ScrollBoxConstants = { InitScrollBoxListWithScrollBar = function() end, AddManagedScrollBarVisibilityBehavior = function() end }, {}
+SOUNDKIT, PlaySound, GameTooltip = {}, function() end, fake()
+local colour = { GetRGB = function() return 1, 1, 1 end, WrapTextInColorCode = function(_, t) return t end }
+NORMAL_FONT_COLOR, HIGHLIGHT_FONT_COLOR, GRAY_FONT_COLOR, ORANGE_FONT_COLOR, RED_FONT_COLOR = colour, colour, colour, colour, colour
+ToggleCharacter = function() calls[#calls + 1] = "ToggleCharacter" end
+ShowUIPanel = function() calls[#calls + 1] = "ShowUIPanel" end
+local listed, hidden = { itemID = 50, slot = 5, gain = 20, src = { t = "quest" }, srcs = {}, rl = 10 }, { itemID = 51, slot = 5, gain = 9, src = { t = "quest" }, srcs = {}, rl = 10 }
+P.ns.Suggest.Top = function(slot, n) return slot == 5 and { listed } or {} end
+P.ns.Suggest.All = function() return { [5] = { listed, hidden } } end
+local detailShown = {}
+P.ns.CharDetail = { Build = function() return fake() end, Place = function() end, Clear = function() detailShown[#detailShown + 1] = false end, Help = function() end, Show = function(r) detailShown[#detailShown + 1] = r end }
+P.ns.CharSettings = { Build = function() end }
+assert(loadfile(here .. "/../UI/CharPage.lua"))("GearHerald", P.ns)
+P.login()
+local page = P.ns.CharPage
+local function lastShown() return detailShown[#detailShown] end
+
+-- Frame shown: the page opens and selects a listed row, and a row the per-slot cap hid but that is still an upgrade.
+P.ns.Fire("EG_SHOW_ITEM", 50, 5)
+assert(lastShown() == listed, "listed row selected")
+P.ns.Fire("EG_SHOW_ITEM", 51, 5)
+assert(lastShown() == hidden, "an upgrade past the cap still shows its detail")
+local lines = #P.lines
+P.ns.Fire("EG_SHOW_ITEM", 52, 5)
+assert(P.said("That item is no longer an upgrade") and #P.lines == lines + 1, "not an upgrade: said once")
+assert(lastShown() ~= nil and lastShown() ~= hidden, "the pane falls back to the first upgrade")
+
+-- Frame closed: nothing opens, the item waits for the next show.
+shown[character] = false
+P.lines = {}
+P.ns.Fire("EG_SHOW_ITEM", 51, 5)
+assert(P.said("Press C to open Gear Herald") and #calls == 0, "asks for C, opens nothing itself")
+assert(not P.said("no longer"))
+assert(#calls == 0, "never ToggleCharacter / ShowUIPanel")
+
+io.stdout:write("track_spec: all checks passed\n")

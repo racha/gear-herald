@@ -1,0 +1,419 @@
+-- Gear Herald core: namespace, events and messages, chat log, debug ring, SavedVariables (defaults, migrations, repair),
+-- slash commands and the combat-start message. Nothing here touches a Blizzard frame.
+--
+--   ns.db                    GearHeraldDB, ready from ADDON_LOADED on (EG_READY fires then).
+--   ns.On(event, fn)         fn(...) on a WoW event or an internal message (any name starting EG_). EG_READY registered
+--                            after the db is ready runs fn at once.
+--   ns.Fire(msg, ...)        sends an internal message; one listener's error never stops the others.
+--   ns.log(msg)              one chat line, prefixed "Gear Herald:".
+--   ns.debug(fmt, ...)       appends to the debug ring while /gh debug is on; saved to db.debugLog only then.
+--   ns.Secret(v)             true when v is a secret value (never test or compare one).
+--   ns.Ago(seconds)          "5 min ago" (at least 1), "3 h ago" under two days, else "4 days ago".
+--   ns.Char()                this character's store { spec = "auto"|specKey, alerted = { [slotID] = level },
+--                            collapsed = { [slotID 1..18] = true } (character page slot groups),
+--                            tracked = { { id, slot, src = "t:id", added = time, gain? } } (the "Get Item" list: Track.lua,
+--                            at most 5, oldest first), ignored = { [itemID] = true } (hidden from suggestions),
+--                            bank = { item link strings } (what the character bank held when it was last open: Suggest.lua,
+--                            at most 200), weights = { profile = "leveling"|"custom", base = "leveling" (what
+--                            custom builds on; a saved "easygear" reads as "leveling"), mult = { [specKey] = { [stat] = 0..3 } } } (Weights.lua ns.StatWeights) }.
+--   ns.DEFAULT_WEIGHTS       the profile a new character gets ("leveling").
+--   ns.DEFAULT_PREFS         the prefs a fresh install gets; the repair pass puts back any missing or damaged one.
+--   ns.SOURCES               the source kinds a preference exists for.
+--   EG_PREFS_CHANGED         fired by whoever writes ns.db.prefs; the engine's caches clear on it.
+--   ns.OnBlocked(ev, addon, func)  the one ADDON_ACTION_BLOCKED/FORBIDDEN reporter.
+--   ns.commands.<name>(args, rest) /gh <name>; rest is the raw text after the name (item links keep their spaces).
+--                            /gh alone fires EG_TOGGLE_WINDOW, as does GearHerald_OnCompartmentClick.
+--   EG_COMBAT_START          fired synchronously on PLAYER_REGEN_DISABLED, before the lockdown, so windows can close.
+--
+-- db = { version, debug = bool, debugLog = { lines }, prefs = { src = { [kind] = "prefer"|"normal"|"avoid"|"never" },
+--   maxEffort = 1..5, onlyZone, alertZone, alertOutdated, alertBags, solo, tooltip = bool, behind = 1..59, perSlot = 1..10, ahead = 0..5,
+--   ahAuto = bool (AH.lua scans when the Auction House opens), arrows = bool, rollAdvice = bool (Need/Greed line on loot rolls) },
+--   chars = { ["Name-Realm"] = ... },
+--   ah = AH.lua's own table, lastTest = Debug.lua's last command output, news = WhatsNew.lua's { seen, never },
+--   guide = UI/Guide.lua's { done } }. Other keys are dropped by the repair pass.
+local addonName, ns = ...
+
+local VERSION, DEBUG_CAP = 2, 500
+local PREFIX = "|cff33ff99Gear Herald:|r "
+
+ns.commands = {}
+
+local handlers, NONE, errorTold = {}, {}, {}
+local eventFrame = CreateFrame("Frame")
+eventFrame:SetScript("OnEvent", function(_, event, ...) ns.Fire(event, ...) end)
+
+function ns.Secret(v) return issecretvalue ~= nil and issecretvalue(v) == true end
+
+-- True on the mouse stroke a SecureActionButton acts on: down when the ActionButtonUseKeyDown cvar is 1, else up
+-- (SecureActionButton_OnClick). Our secure buttons register both strokes and run their own code on this one only.
+function ns.ActsOn(down)
+	local ok, keyDown = pcall(GetCVarBool, "ActionButtonUseKeyDown")
+	return (not not down) == (ok and keyDown == true)
+end
+
+-- Shift-click links the item in chat, Ctrl-click opens the dressing room: Blizzard's own handler, like any item button.
+-- True when a modifier was held, so the caller skips its plain click.
+function ns.ItemClick(itemID, link)
+	if not (IsModifiedClick and IsModifiedClick()) then return false end
+	link = link or select(2, C_Item.GetItemInfo(itemID))
+	if link and not ns.Secret(link) then HandleModifiedItemClick(link) end
+	return true
+end
+
+function ns.Ago(seconds)
+	if seconds < 3600 then return string.format("%d min ago", math.max(1, math.floor(seconds / 60))) end
+	if seconds < 172800 then return string.format("%d h ago", math.floor(seconds / 3600)) end
+	return string.format("%d days ago", math.floor(seconds / 86400))
+end
+
+function ns.log(msg) print(PREFIX .. msg) end
+
+local function run(msg, fn, ...)
+	local ok, err = pcall(fn, ...)
+	if ok then return end
+
+	ns.debug("%s listener error: %s", msg, tostring(err))
+	if not errorTold[fn] then ns.log("an error in " .. msg .. " was skipped, please /reload and report: " .. tostring(err)) end
+	errorTold[fn] = true
+end
+
+-- Registering an event the client lacks throws and would stop the file loading.
+local function validEvent(event)
+	local check = C_EventUtils and C_EventUtils.IsEventValid
+	return not check or check(event)
+end
+
+function ns.On(event, fn)
+	if not handlers[event] then
+		handlers[event] = {}
+		if not event:find("^EG_") and validEvent(event) then eventFrame:RegisterEvent(event) end
+	end
+	local list = handlers[event]
+	list[#list + 1] = fn
+	if event == "EG_READY" and ns.db then run(event, fn) end
+end
+
+function ns.Fire(msg, ...)
+	for _, fn in ipairs(handlers[msg] or NONE) do run(msg, fn, ...) end
+end
+
+-- A ring of DEBUG_CAP lines in memory; debugAt is the newest line once full. Unrolled into the db at logout.
+local ring, debugAt = {}, 0
+
+function ns.debug(fmt, ...)
+	if not (ns.db and ns.db.debug) then return end
+
+	local line = date("%H:%M:%S ") .. string.format(fmt, ...)
+	if #ring < DEBUG_CAP then
+		ring[#ring + 1] = line
+		return
+	end
+	debugAt = debugAt % DEBUG_CAP + 1
+	ring[debugAt] = line
+end
+
+local function unroll()
+	if debugAt == 0 then return ring end
+
+	local out = {}
+	for i = 1, DEBUG_CAP do out[i] = ring[(debugAt + i - 1) % DEBUG_CAP + 1] end
+	return out
+end
+
+local blockedTold
+
+function ns.OnBlocked(event, addon, func)
+	ns.debug("%s addon=%s func=%s", tostring(event), tostring(addon), tostring(func))
+	if addon ~= addonName or blockedTold then return end
+
+	blockedTold = true
+	ns.log("Blizzard blocked " .. tostring(func) .. ", please /reload and report")
+end
+
+ns.On("ADDON_ACTION_BLOCKED", function(addon, func) ns.OnBlocked("ADDON_ACTION_BLOCKED", addon, func) end)
+ns.On("ADDON_ACTION_FORBIDDEN", function(addon, func) ns.OnBlocked("ADDON_ACTION_FORBIDDEN", addon, func) end)
+ns.On("PLAYER_REGEN_DISABLED", function() ns.Fire("EG_COMBAT_START") end)
+
+---------------------------------------------------------------------------------------------------------------------
+-- SavedVariables
+
+local SOURCES = { "quest", "vendor", "ah", "bank", "world", "rare", "dungeon", "raid", "craft", "rep", "pvp", "event", "unknown" }
+local PREF = { prefer = true, normal = true, avoid = true, never = true }
+local TOP = { version = true, debug = true, debugLog = true, prefs = true, chars = true, ah = true, lastTest = true, news = true, guide = true }
+local CHAR_KEYS = { spec = true, alerted = true, collapsed = true, tracked = true, ignored = true, bank = true, weights = true }
+local TRACKED_KEYS, TRACKED_CAP = { id = true, slot = true, src = true, added = true, gain = true }, 5
+local BANK_CAP = 200
+ns.SOURCES = SOURCES
+-- Leveling won the gate on 2026-11-25: refbench fitness 79.3 -> 87.3, every source up, AI top-1 68.8 -> 70.6 (cached rulings).
+ns.DEFAULT_WEIGHTS = "leveling"
+local PROFILES, BASES, MULT_MAX = { leveling = true, custom = true }, { leveling = true }, 3
+
+-- Reputation vendors count as a plain vendor once the standing is earned (Effort.Kind); until then they are hard.
+-- Seasonal and event sources stay hidden until the player allows them (user decision 2026-11-20).
+local DEFAULT_SRC = { rep = "avoid", pvp = "never", event = "never", unknown = "avoid" }
+for _, kind in ipairs(SOURCES) do DEFAULT_SRC[kind] = DEFAULT_SRC[kind] or "normal" end
+ns.DEFAULT_PREFS = { perSlot = 3, ahead = 0, tooltip = true, maxEffort = 5, behind = 8, onlyZone = false, alertZone = true, solo = true, alertOutdated = true, alertBags = true, ahAuto = false, arrows = true, rollAdvice = true, src = DEFAULT_SRC }
+local PREF_KEYS = { src = true }
+for key in pairs(ns.DEFAULT_PREFS) do PREF_KEYS[key] = true end
+
+-- Migrations keyed by the version they upgrade to; each runs once, on a repaired db. Version 2 changed collapsed from
+-- section names to slot ids; loadDB empties it before the repair pass so the old keys are no repair.
+local MIGRATIONS = { [2] = function() end }
+
+local function int(v, lo, hi) return type(v) == "number" and v % 1 == 0 and v >= lo and v <= hi end
+
+local function dropUnknown(t, known, path, fix)
+	for k in pairs(t) do
+		if not known[k] then
+			t[k] = nil
+			fix(path .. tostring(k))
+		end
+	end
+end
+
+-- Puts t[key] into a table, counting a fix when something else was there.
+local function tableAt(t, key, path, fix)
+	if type(t[key]) == "table" then return t[key] end
+	if t[key] ~= nil then fix(path .. key) end
+	t[key] = {}
+	return t[key]
+end
+
+local function default(t, key, ok, value, path, fix)
+	if ok(t[key]) then return end
+	if t[key] ~= nil then fix(path .. key) end
+	t[key] = value
+end
+
+local function isBool(v) return type(v) == "boolean" end
+
+local function trackedOk(e, seen)
+	if type(e) ~= "table" or seen[e.id] or not (int(e.id, 1, math.huge) and int(e.slot, 1, 18)) then return false end
+	return (e.src == nil or type(e.src) == "string") and type(e.added) == "number" and (e.gain == nil or type(e.gain) == "number")
+end
+
+local function repairChar(char, path, fix)
+	dropUnknown(char, CHAR_KEYS, path, fix)
+	default(char, "spec", function(v) return type(v) == "string" end, "auto", path, fix)
+	local alerted = tableAt(char, "alerted", path, fix)
+	for slot, level in pairs(alerted) do
+		if not (int(slot, 1, 19) and int(level, 1, 60)) then
+			alerted[slot] = nil
+			fix(path .. "alerted." .. tostring(slot))
+		end
+	end
+	local collapsed = tableAt(char, "collapsed", path, fix)
+	for key, on in pairs(collapsed) do
+		if not (int(key, 1, 18) and on == true) then
+			collapsed[key] = nil
+			fix(path .. "collapsed." .. tostring(key))
+		end
+	end
+
+	-- Rebuilt in place: the list is an array, oldest first, and Track.lua holds the same table.
+	local tracked, keep, seen = tableAt(char, "tracked", path, fix), {}, {}
+	for i, e in ipairs(tracked) do
+		if trackedOk(e, seen) and #keep < TRACKED_CAP then
+			seen[e.id] = true
+			dropUnknown(e, TRACKED_KEYS, path .. "tracked." .. i .. ".", fix)
+			keep[#keep + 1] = e
+		else
+			fix(path .. "tracked." .. i)
+		end
+	end
+	local n = #tracked
+	for key in pairs(tracked) do
+		if not int(key, 1, n) then fix(path .. "tracked." .. tostring(key)) end
+		tracked[key] = nil
+	end
+	for i, e in ipairs(keep) do tracked[i] = e end
+
+	-- An array of link strings, rebuilt in place like tracked.
+	local bank, links = tableAt(char, "bank", path, fix), {}
+	for _, link in ipairs(bank) do if type(link) == "string" and #links < BANK_CAP then links[#links + 1] = link end end
+	local damaged = false
+	for key in pairs(bank) do if not int(key, 1, #links) then damaged = true end end
+	if damaged then fix(path .. "bank") end
+	for key in pairs(bank) do bank[key] = nil end
+	for i, link in ipairs(links) do bank[i] = link end
+
+	local ignored = tableAt(char, "ignored", path, fix)
+	for id, on in pairs(ignored) do
+		if not (int(id, 1, math.huge) and on == true) then
+			ignored[id] = nil
+			fix(path .. "ignored." .. tostring(id))
+		end
+	end
+
+	local weights, wpath = tableAt(char, "weights", path, fix), path .. "weights."
+	dropUnknown(weights, { profile = true, base = true, mult = true }, wpath, fix)
+	-- Gear Herald's own table stopped being a player choice on 2026-11-26: it reads as Default, without a repair line.
+	if weights.profile == "easygear" then weights.profile = ns.DEFAULT_WEIGHTS end
+	if weights.base == "easygear" then weights.base = ns.DEFAULT_WEIGHTS end
+	default(weights, "profile", function(v) return PROFILES[v] end, ns.DEFAULT_WEIGHTS, wpath, fix)
+	default(weights, "base", function(v) return BASES[v] end, BASES[weights.profile] and weights.profile or ns.DEFAULT_WEIGHTS, wpath, fix)
+	local mult = tableAt(weights, "mult", wpath, fix)
+	for specKey, stats in pairs(mult) do
+		if type(specKey) ~= "string" or type(stats) ~= "table" then
+			mult[specKey] = nil
+			fix(wpath .. "mult." .. tostring(specKey))
+		else
+			for stat, x in pairs(stats) do
+				local clamped = type(x) == "number" and x == x and math.max(0, math.min(MULT_MAX, x)) or nil
+				if type(stat) ~= "string" or clamped ~= x then
+					stats[stat] = type(stat) == "string" and clamped or nil
+					fix(wpath .. "mult." .. specKey .. "." .. tostring(stat))
+				end
+			end
+		end
+	end
+end
+
+local function repair(db, fix)
+	dropUnknown(db, TOP, "", fix)
+	default(db, "debug", isBool, false, "", fix)
+	if db.debugLog ~= nil and type(db.debugLog) ~= "table" then db.debugLog = nil end
+	if db.ah ~= nil and type(db.ah) ~= "table" then db.ah = nil end
+	if db.lastTest ~= nil and type(db.lastTest) ~= "table" then db.lastTest = nil end
+
+	-- news stays nil when missing: WhatsNew.lua tells an existing player (baseline) from a first install by it.
+	if db.news ~= nil then
+		local news = tableAt(db, "news", "", fix)
+		dropUnknown(news, { seen = true, never = true }, "news.", fix)
+		for key, ok in pairs({ seen = type(news.seen) == "string", never = news.never == true }) do
+			if news[key] ~= nil and not ok then
+				news[key] = nil
+				fix("news." .. key)
+			end
+		end
+	end
+
+	-- guide stays nil until the welcome closes once: UI/Guide.lua shows the welcome while done is not true.
+	if db.guide ~= nil then
+		local guide = tableAt(db, "guide", "", fix)
+		dropUnknown(guide, { done = true }, "guide.", fix)
+		if guide.done ~= nil and guide.done ~= true then
+			guide.done = nil
+			fix("guide.done")
+		end
+	end
+
+	local prefs = tableAt(db, "prefs", "", fix)
+	dropUnknown(prefs, PREF_KEYS, "prefs.", fix)
+	local src = tableAt(prefs, "src", "prefs.", fix)
+	for _, kind in ipairs(SOURCES) do default(src, kind, function(v) return PREF[v] end, DEFAULT_SRC[kind], "prefs.src.", fix) end
+	dropUnknown(src, DEFAULT_SRC, "prefs.src.", fix)
+	local D = ns.DEFAULT_PREFS
+	default(prefs, "maxEffort", function(v) return int(v, 1, 5) end, D.maxEffort, "prefs.", fix)
+	default(prefs, "behind", function(v) return int(v, 1, 59) end, D.behind, "prefs.", fix)
+	default(prefs, "perSlot", function(v) return int(v, 1, 10) end, D.perSlot, "prefs.", fix)
+	default(prefs, "ahead", function(v) return int(v, 0, 5) end, D.ahead, "prefs.", fix)
+	for _, key in ipairs({ "onlyZone", "alertZone", "alertOutdated", "alertBags", "solo", "tooltip", "ahAuto", "arrows", "rollAdvice" }) do default(prefs, key, isBool, D[key], "prefs.", fix) end
+
+	local chars = tableAt(db, "chars", "", fix)
+	for key, char in pairs(chars) do
+		if type(key) ~= "string" or type(char) ~= "table" then
+			chars[key] = nil
+			fix("chars." .. tostring(key))
+		else
+			repairChar(char, "chars." .. key .. ".", fix)
+		end
+	end
+end
+
+-- Never errors: anything the SavedVariables hold becomes the current shape.
+local function loadDB()
+	local db = type(GearHeraldDB) == "table" and GearHeraldDB or {}
+	local fresh = next(db) == nil
+	if not int(db.version, 1, math.huge) then db.version = fresh and VERSION or 1 end
+	if db.version == 1 and type(db.chars) == "table" then
+		for _, char in pairs(db.chars) do if type(char) == "table" then char.collapsed = {} end end
+	end
+
+	local fixes = {}
+	repair(db, function(what) fixes[#fixes + 1] = what end)
+	if db.version > VERSION then
+		ns.log("these settings were saved by a newer version of Gear Herald; some may be ignored")
+	else
+		for v = db.version + 1, VERSION do MIGRATIONS[v](db) end
+		db.version = VERSION
+	end
+	GearHeraldDB = db
+	ns.freshDB = fresh
+	return db, fixes
+end
+ns.LoadDB = loadDB
+
+ns.On("ADDON_LOADED", function(name)
+	if name ~= addonName then return end
+
+	local db, fixes = loadDB()
+	ns.db = db
+	if db.debug then ring = db.debugLog or {} end
+	db.debugLog = nil
+	for _, fix in ipairs(fixes) do ns.debug("db repaired %s", fix) end
+	if #fixes > 0 then ns.log(string.format("repaired %d damaged saved setting%s", #fixes, #fixes == 1 and "" or "s")) end
+	ns.Fire("EG_READY")
+end)
+
+ns.On("PLAYER_LOGOUT", function()
+	if not ns.db then return end
+
+	ns.db.debugLog = ns.db.debug and unroll() or nil
+end)
+
+function ns.Char()
+	local name, realm = UnitName("player"), GetNormalizedRealmName and GetNormalizedRealmName()
+	if not name or not realm or ns.Secret(name) or ns.Secret(realm) then return nil end
+
+	local key, chars = name .. "-" .. realm, ns.db.chars
+	if not chars[key] then chars[key] = { spec = "auto", alerted = {}, collapsed = {}, tracked = {}, ignored = {}, bank = {}, weights = { profile = ns.DEFAULT_WEIGHTS, base = ns.DEFAULT_WEIGHTS, mult = {} } } end
+	return chars[key]
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Commands
+
+local HELP = "/gh (or /gearherald) opens the window. Commands: spec | suggest [all|slot] [level] | equipped | why <item link> (what it adds over what you wear)"
+	.. " | whatsnew (what's new in this version; turns it back on) | tour (the Gear Herald tour) | selftest | debug on|off | help"
+
+function ns.commands.help() ns.log(HELP) end
+
+function ns.commands.debug(args)
+	local on = args[1] == "on"
+	if not on and args[1] ~= "off" then return ns.log("debug log is " .. (ns.db.debug and "on" or "off")) end
+
+	ns.db.debug = on
+	if not on then ring, debugAt = {}, 0 end
+	ns.log("debug log " .. (on and "on (saved in GearHeraldDB.debugLog at logout)" or "off"))
+end
+
+-- Pcall'd: a bug report line must not break on a missing API or another file's error.
+local function safe(fn, ...)
+	if type(fn) ~= "function" then return "n/a" end
+	local ok, value = pcall(fn, ...)
+	return ok and tostring(value) or "error: " .. tostring(value)
+end
+
+function ns.commands.selftest()
+	local version, build, _, interface = GetBuildInfo()
+	local _, class = UnitClass("player")
+	ns.log(string.format("selftest: build %s.%s, interface %s", tostring(version), tostring(build), tostring(interface)))
+	ns.log(string.format("selftest: %s level %s, spec %s, db version %d", tostring(class), safe(UnitLevel, "player"), safe(ns.Spec and ns.Spec.Current), ns.db.version))
+end
+
+function GearHerald_OnCompartmentClick() ns.Fire("EG_TOGGLE_WINDOW") end
+
+SLASH_GEARHERALD1 = "/gh"
+SLASH_GEARHERALD2 = "/gearherald"
+SlashCmdList.GEARHERALD = function(msg)
+	if not ns.db then return ns.log("not loaded yet") end
+
+	local args = {}
+	for word in (msg or ""):gmatch("%S+") do args[#args + 1] = word end
+	local name = (table.remove(args, 1) or ""):lower()
+	if name == "" then return ns.Fire("EG_TOGGLE_WINDOW") end
+
+	local handler = ns.commands[name] or ns.commands.help
+	handler(args, (msg or ""):match("^%s*%S+%s*(.-)%s*$"))
+end

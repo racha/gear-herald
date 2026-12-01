@@ -1,0 +1,16 @@
+package-as: GearHerald
+
+# The addon folder sits at the repo root; its move empties the package folder into GearHerald/.
+move-folders:
+  GearHerald/GearHerald: GearHerald
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - GearHerald/tests
+  - .github
+  - .gitignore
+  - .pkgmeta
+  - README.md

@@ -1,0 +1,506 @@
+-- Gear Herald suggestions: ranked upgrade rows from ns.Items, the bags, the saved bank and ns.AHCache (when AH.lua has filled it).
+--   Suggest.For(slot, ctx)   slot = equipment slot id (1..18) or "all" (the best row per slot). Rows, best first:
+--                            { itemID, slot, gain, effort, src, srcs, rl, rank, link?, reason?, empty?, future? } with gain at
+--                            least Score.THRESHOLD, judged at the level the item is worn at, as Score.ForLink does:
+--                            max(ctx.playerLevel, rl), or Judge's fromLevel when that is later (40 for an armor type), never
+--                            past ctx.level (one Score.Build per level). srcs = up to 3 visible sources, easiest first, copies
+--                            with .effort; src = srcs[1]. rl = the client's required level when it has the item (above 1), else
+--                            Score.ReqLevel. empty = the slot holds nothing. future = rl when it is above ctx.playerLevel
+--                            (a look-ahead row, the UI marks it). ctx = { class, level (may look ahead), spec,
+--                            faction, zone, cont, money, playerLevel?, prefs?, solo?, totals?, equipped?, bags?, skills?,
+--                            standing?, done?, onQuest?, bank? }; equipped/bags/bank default to what the player wears, carries and
+--                            kept in the bank (Score.FromLink entries), totals to the live ratings, solo to the prefs. A bank
+--                            item that is also in the bags shows once, as the bag row (src { t = "bank" }, effort 1 otherwise). reason is Judge's
+--                            note ("effects", "random"). A bind-on-pickup item's craft source needs ctx.skills to meet it
+--                            (Effort.Best bop). A Forever-new copy (dupOf) ranks right behind its sourced twin
+--                            when both are listed.
+--   Suggest.All()            { [slot 1..18] = rows } for the player now (rings and trinkets share one list, each row on
+--                            the weaker slot of the pair); cached until gear, spec, level, bags, bank, ratings, prefs, AH scan,
+--                            loaded items, zone or a turned-in quest change.
+--   Suggest.Top(slot, n)     the first n rows of Suggest.All()[slot] that land on slot ({} when none).
+--   Suggest.Warm()           loads era/fx/stub items of the player's level window into the client cache in the background
+--                            (BATCH per TICK); EG_ITEMS_LOADED fires at most once per TICK while they arrive.
+--                            Suggest.Warming() is true until the queue is sent.
+--   Suggest.Context(level)   ctx for the player now, at level (default: own level plus prefs.ahead, at most 60), with skills and lazy standing / done
+--                            / onQuest lookups.
+--   Suggest.Bags()           equippable bag items as Score.FromLink entries.
+--   Suggest.Bank()           the character bank's items as Score.FromLink entries, from ns.Char().bank (the links saved the last
+--                            time the bank was open; a session table while the character's name is secret).
+--                            Suggest.InBank(itemID) is true when one of them is that item. EG_BANK_CHANGED fires when the
+--                            saved list changes.
+--   Suggest.Ignored()        { [itemID] = true }: the items the player hid; never suggested (list, bags, AH, tooltips).
+--                            Per character; a session table while the character's name is secret.
+--   Suggest.Ignore(itemID, on)  hides (on) or restores an item; hiding also untracks it. Fires EG_PREFS_CHANGED.
+--   ns.AHCache[itemID] = { price = copper, seen = time }   AH.lua's contract; listed items must be in ns.Items.
+-- The per-slot index of what a class can ever wear is built once per class.
+local _, ns = ...
+local Suggest = {}
+ns.Suggest = Suggest
+local Score, Effort = ns.Score, ns.Effort
+
+local NONE, LAST_SLOT = {}, 18
+local PAIRED, PAIR = { [11] = true, [12] = true }, { [12] = 11, [14] = 13 }
+local BATCH, TICK = 40, 0.5
+
+local index = {}
+local ownIgnored = {}
+
+function Suggest.Ignored()
+	local char = ns.db and ns.Char()
+	return char and char.ignored or ownIgnored
+end
+
+function Suggest.Ignore(id, on)
+	Suggest.Ignored()[id] = on and true or nil
+	if on and ns.Track then ns.Track.Remove(id) end
+	ns.Fire("EG_PREFS_CHANGED")
+end
+
+local function indexFor(class)
+	if index[class] then return index[class] end
+
+	local by = {}
+	for slot = 1, LAST_SLOT do by[slot] = {} end
+	for id, item in pairs(ns.Items or NONE) do
+		if Score.CanUse(item, class, 60) then
+			for _, slot in ipairs(Score.SlotsFor(item.slot, class) or NONE) do
+				local list = by[slot]
+				if list then list[#list + 1] = id end
+			end
+		end
+	end
+	index[class] = by
+	return by
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Live item data
+
+-- Live stats of era, effect and stub items, and the client's quality and required level; kept once found (the client
+-- cache only grows).
+local live, info = {}, {}
+
+local function liveStats(id, cls)
+	if live[id] == nil then
+		local s, d = Score.LinkStats("item:" .. id, cls)
+		if s and next(s) then live[id] = { stats = s, dps = d } end
+	end
+	return live[id]
+end
+
+local function clientInfo(id)
+	if info[id] then return info[id] end
+
+	local api = C_Item
+	local get, cached = api and api.GetItemInfo, api and api.IsItemDataCachedByID
+	if not get or (cached and not cached(id)) then return nil end
+	local ok, name, _, q, _, rl = pcall(get, id)
+	if not ok or not name or ns.Secret(q) or ns.Secret(rl) or type(q) ~= "number" then return nil end
+
+	info[id] = { q = q, rl = type(rl) == "number" and rl or 0 }
+	return info[id]
+end
+
+-- E9: a client level above 1 replaces ours; 0 or 1 on a quest reward is the quest's to gate, as in Score.ReqLevel.
+local function levelOf(id, item)
+	local client = clientInfo(id)
+	if client and client.rl > 1 then return client.rl end
+	return Score.ReqLevel(item)
+end
+
+local function hasQuest(item)
+	for _, s in ipairs(item.src or NONE) do if s.t == "quest" then return true end end
+	return false
+end
+
+-- What gets scored: the data entry, or a copy with live stats and level. Unrolled random-suffix items use the suffix
+-- pool mean when the data has it (rsMean), else base stats with Judge's "random" note. nil for a stub the client has
+-- not loaded yet, or one below green without a quest source. Items with effects or a set get a copy carrying itemID,
+-- which Score.Fx looks them up by; ns.Items itself never gets one.
+local function view(id, item, rl)
+	local stats, dps = item.rsMean or item.stats, item.dps
+	if item.era or item.fx or item.stub then
+		local got = liveStats(id, item.cls)
+		if got then stats, dps = got.stats, got.dps or dps end
+	end
+	if item.stub then
+		local client = clientInfo(id)
+		if not stats or not client or (client.q < 2 and not hasQuest(item)) then return nil end
+	end
+	local keyed = item.fx or item.set or (ns.Effects or NONE)[id]
+	if not keyed and stats == item.stats and dps == item.dps and rl == Score.ReqLevel(item) then return item end
+
+	return { itemID = id, slot = item.slot, cls = item.cls, sub = item.sub, rl = rl, allow = item.allow, spd = item.spd, fx = item.fx, set = item.set, rs = item.rs, rsMean = item.rsMean, stats = stats, dps = dps }
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Rows
+
+-- The level an item is worn at, max(own level, rl), never past ctx.level: what is out of reach there stays unlisted.
+local function wornAt(ctx, rl) return math.min(math.max(ctx.playerLevel or ctx.level, rl), ctx.level) end
+
+-- The row for one candidate seen from slot (nil when it is no upgrade or nothing visible sells it), judged at the level
+-- it is worn at (at = prepare's builder). Rings and trinkets look at both slots, so they land on the weaker one.
+local function rowFor(id, item, slot, srcs, ctx, at, rl, bop)
+	local only = not PAIRED[item.slot] and slot or nil
+	local v = Score.Judge(item, at(wornAt(ctx, rl)), only)
+	-- An armor type the class wears only from 40 is worn from there, as Score.ForLink judges it.
+	if v.reason == "level" and v.fromLevel and v.fromLevel <= ctx.level then v = Score.Judge(item, at(v.fromLevel), only) end
+	if not v.canUse or not v.upgrade then return nil end
+
+	local src, effort, list = Effort.Best(srcs, ctx, ctx.faction, bop)
+	if not src then return nil end
+
+	return { itemID = id, slot = v.slot, gain = v.gain, effort = effort, src = src, srcs = list, rl = rl, future = ctx.playerLevel and rl > ctx.playerLevel and rl or nil, rank = Effort.Rank(v.gain, effort), link = item.link, reason = v.reason, empty = v.empty }
+end
+
+local function better(a, b)
+	if a.rank ~= b.rank then return a.rank > b.rank end
+	if a.effort ~= b.effort then return a.effort < b.effort end
+	if a.rl ~= b.rl then return a.rl < b.rl end
+	return a.itemID < b.itemID
+end
+
+-- A copy has no source of its own worth more than its twin's, so it never ranks above it.
+local function twinsFirst(rows)
+	local items = ns.Items or NONE
+	for i = #rows, 1, -1 do
+		local twin = (items[rows[i].itemID] or NONE).dupOf
+		for j = twin and #rows or 0, i + 1, -1 do
+			if rows[j].itemID == twin then
+				table.insert(rows, j, table.remove(rows, i))
+				break
+			end
+		end
+	end
+end
+
+local erred
+
+local function try(rows, fn, ...)
+	local ok, row = pcall(fn, ...)
+	if ok then
+		if row then rows[#rows + 1] = row end
+		return
+	end
+	ns.debug("suggest: item skipped: %s", tostring(row))
+	if not erred then ns.log("an item could not be scored and was skipped: " .. tostring(row)) end
+	erred = true
+end
+
+local BAG_SRC, BANK_SRC = { { t = "bag" } }, { { t = "bank" } }
+
+local function goesIn(invType, class, slot)
+	for _, s in ipairs(Score.SlotsFor(invType, class) or NONE) do if s == slot then return true end end
+	return false
+end
+
+local function candidate(id, item, slot, ctx, at)
+	local rl = levelOf(id, item)
+	if rl > ctx.level then return nil end
+
+	local entry = view(id, item, rl)
+	if not entry then return nil end
+
+	local srcs, offer = item.src, (ns.AHCache or NONE)[id]
+	-- Bind on pickup with no known source: nothing to buy, nowhere to go (961 of the 972 such items are Forever
+	-- placeholders like the "Restored" set), so it is never suggested.
+	if not offer and item.bind == 1 and #(srcs or NONE) == 1 and srcs[1].t == "unknown" then return nil end
+	if offer then
+		srcs = { { t = "ah", cost = offer.price, seen = offer.seen } }
+		for _, s in ipairs(item.src or NONE) do srcs[#srcs + 1] = s end
+	end
+	return rowFor(id, entry, slot, srcs, ctx, at, rl, item.bind == 1)
+end
+
+-- Ids the client said it has no data for (items Forever removed): never suggested again this session.
+local missing = {}
+
+local function slotRows(slot, ctx, at, bags, bank)
+	-- Hidden items read as already seen, so neither a bag entry nor a candidate row is made for them. Bags go first: an
+	-- item in both places is the bag row.
+	local rows, seen = {}, setmetatable({}, { __index = Suggest.Ignored() })
+	for _, list in ipairs({ bags, bank }) do
+		local src = list == bags and BAG_SRC or BANK_SRC
+		for _, entry in ipairs(list) do
+			if not seen[entry.itemID] and goesIn(entry.slot, ctx.class, slot) then
+				seen[entry.itemID] = true
+				try(rows, rowFor, entry.itemID, entry, slot, src, ctx, at, Score.ReqLevel(entry))
+			end
+		end
+	end
+
+	local items = ns.Items or NONE
+	for _, id in ipairs(indexFor(ctx.class)[slot] or NONE) do
+		if not seen[id] and not missing[id] then try(rows, candidate, id, items[id], slot, ctx, at) end
+	end
+	table.sort(rows, better)
+	twinsFirst(rows)
+	return rows
+end
+
+-- at(level): the Score.Build state at level, one per distinct level; nil for an unknown spec.
+local function prepare(ctx)
+	local prefs = ctx.prefs or (ns.db and ns.db.prefs) or NONE
+	local solo = ctx.solo
+	if solo == nil then solo = prefs.solo end
+	local equipped, states = ctx.equipped or Score.Equipped(), {}
+	return function(level)
+		if states[level] == nil then states[level] = Score.Build({ class = ctx.class, level = level, spec = ctx.spec, solo = solo, equipped = equipped, totals = ctx.totals }) or false end
+		return states[level] or nil
+	end
+end
+
+function Suggest.For(slot, ctx)
+	local at = prepare(ctx)
+	if not at(wornAt(ctx, 0)) then return {} end
+
+	local bags, bank = ctx.bags or Suggest.Bags(), ctx.bank or Suggest.Bank()
+	if slot ~= "all" then return slotRows(slot, ctx, at, bags, bank) end
+
+	local best = {}
+	for s = 1, LAST_SLOT do
+		for _, row in ipairs(slotRows(s, ctx, at, bags, bank)) do
+			if not best[row.slot] or better(row, best[row.slot]) then best[row.slot] = row end
+		end
+	end
+	local rows = {}
+	for _, row in pairs(best) do rows[#rows + 1] = row end
+	table.sort(rows, better)
+	return rows
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- All slots, cached
+
+local cache
+
+local function clear() cache = nil end
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "EG_BANK_CHANGED", "COMBAT_RATING_UPDATE", "EG_PREFS_CHANGED", "EG_AH_SCANNED", "EG_ITEMS_LOADED", "ZONE_CHANGED_NEW_AREA", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED" }) do ns.On(event, clear) end
+
+function Suggest.All()
+	if cache then return cache end
+
+	local ctx = Suggest.Context()
+	if ns.Secret(ctx.level) or type(ctx.level) ~= "number" then return {} end
+
+	local at = prepare(ctx)
+	cache = {}
+	if not at(wornAt(ctx, 0)) then return cache end
+
+	local bags, bank = Suggest.Bags(), Suggest.Bank()
+	for slot = 1, LAST_SLOT do cache[slot] = PAIR[slot] and cache[PAIR[slot]] or slotRows(slot, ctx, at, bags, bank) end
+	return cache
+end
+
+function Suggest.Top(slot, n)
+	local out = {}
+	for _, row in ipairs(Suggest.All()[slot] or NONE) do
+		if #out >= n then break end
+		if row.slot == slot then out[#out + 1] = row end
+	end
+	return out
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Warm-up: era and effect items carry stale or missing stats in the data, stubs none; the client has the real ones.
+
+local queue, waiting, warming, flushing = {}, {}, false, false
+
+local function tick()
+	for _ = 1, BATCH do
+		local id = table.remove(queue)
+		if not id then break end
+		waiting[id] = true
+		pcall(C_Item.RequestLoadItemDataByID, id)
+	end
+	if #queue == 0 then
+		warming = false
+		return
+	end
+	C_Timer.After(TICK, tick)
+end
+
+-- ponytail: whole level window per class, about 1,000 requests once per client cache; narrow to top candidates if it stutters
+function Suggest.Warm()
+	if warming or not (C_Item and C_Item.RequestLoadItemDataByID and C_Timer and C_Timer.After) then return end
+
+	local _, class = UnitClass("player")
+	local level = UnitLevel("player")
+	if not class or ns.Secret(level) or type(level) ~= "number" then return end
+
+	local items, seen = ns.Items or NONE, {}
+	queue = {}
+	for slot = 1, LAST_SLOT do
+		for _, id in ipairs(indexFor(class)[slot] or NONE) do
+			local item = items[id]
+			if not seen[id] and (item.era or item.fx or item.stub) and live[id] == nil then
+				seen[id] = true
+				local at = item.stub and (item.lv or level) or Score.ReqLevel(item)
+				if at >= level - 10 and at <= level then queue[#queue + 1] = id end
+			end
+		end
+	end
+	if #queue == 0 then return end
+
+	warming = true
+	tick()
+end
+
+function Suggest.Warming() return warming end
+
+-- One item the client has not loaded (a worn piece the data lacks): load it, and the page refreshes when it lands.
+function Suggest.Load(id)
+	waiting[id] = true
+	pcall(C_Item.RequestLoadItemDataByID, id)
+end
+
+ns.On("ITEM_DATA_LOAD_RESULT", function(id, ok)
+	if ns.Secret(id) or not waiting[id] then return end
+
+	waiting[id] = nil
+	if not ok then missing[id] = true end
+	if flushing then return end
+	flushing = true
+	C_Timer.After(TICK, function()
+		flushing = false
+		ns.Fire("EG_ITEMS_LOADED")
+	end)
+end)
+
+---------------------------------------------------------------------------------------------------------------------
+-- Player
+
+function Suggest.Bags()
+	local out, get = {}, C_Container
+	if not get then return out end
+
+	for bag = 0, 4 do
+		for i = 1, get.GetContainerNumSlots(bag) or 0 do
+			local link = get.GetContainerItemLink(bag, i)
+			local entry = link and not ns.Secret(link) and Score.FromLink(link)
+			if entry then out[#out + 1] = entry end
+		end
+	end
+	return out
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Bank: the links of the character bank tabs, saved while the bank is open (the client reads no bank slot otherwise)
+
+-- Enum.BagIndex.CharacterBankTab_1 .. _9; the warband tabs after them are not ours.
+local FIRST_TAB, LAST_TAB, BANK_CAP = 6, 14, 200
+local bankOpen, sessionBank, bankIds = false, {}, nil
+
+local function bankLinks()
+	local char = ns.db and ns.Char()
+	return char and char.bank or sessionBank
+end
+
+function Suggest.Bank()
+	local out = {}
+	for _, link in ipairs(bankLinks()) do
+		local entry = Score.FromLink(link)
+		if entry then out[#out + 1] = entry end
+	end
+	return out
+end
+
+function Suggest.InBank(id)
+	if not bankIds then
+		bankIds = {}
+		for _, link in ipairs(bankLinks()) do
+			local n = tonumber(link:match("item:(%d+)"))
+			if n then bankIds[n] = true end
+		end
+	end
+	return bankIds[id] == true
+end
+
+-- Nothing is saved when the bank reports no slots (not loaded yet): that would wipe the list.
+local function snapshotBank()
+	local get = C_Container
+	if not (bankOpen and get) then return end
+
+	local links, slots = {}, 0
+	local first, last = Enum and Enum.BagIndex and Enum.BagIndex.CharacterBankTab_1 or FIRST_TAB, Enum and Enum.BagIndex and Enum.BagIndex.CharacterBankTab_9 or LAST_TAB
+	for bag = first, last do
+		local size = get.GetContainerNumSlots(bag)
+		size = type(size) == "number" and not ns.Secret(size) and size or 0
+		slots = slots + size
+		for i = 1, size do
+			local ok, link = pcall(get.GetContainerItemLink, bag, i)
+			if ok and type(link) == "string" and not ns.Secret(link) and #links < BANK_CAP then links[#links + 1] = link end
+		end
+	end
+	if slots == 0 then return end
+
+	local old = bankLinks()
+	if table.concat(old, "\n") == table.concat(links, "\n") then return end
+
+	local char = ns.db and ns.Char()
+	if char then char.bank = links else sessionBank = links end
+	ns.Fire("EG_BANK_CHANGED")
+end
+
+ns.On("BANKFRAME_OPENED", function()
+	bankOpen = true
+	snapshotBank()
+end)
+ns.On("BANKFRAME_CLOSED", function() bankOpen = false end)
+ns.On("PLAYERBANKSLOTS_CHANGED", snapshotBank)
+ns.On("BAG_UPDATE_DELAYED", snapshotBank)
+ns.On("EG_BANK_CHANGED", function() bankIds = nil end)
+
+-- { [id] = read(id) } filled on first look; a failing call or a secret answer counts as false.
+local function lazy(read)
+	return setmetatable({}, { __index = function(t, id)
+		local ok, v = pcall(read, id)
+		v = ok and not ns.Secret(v) and v or false
+		rawset(t, id, v)
+		return v
+	end })
+end
+
+-- By id, not by walking the list: lines under a header the Skills page has collapsed are not in the list.
+local function skill(id)
+	local line = C_SkillInfo.GetSkillLineInfoByID(id)
+	return line and line.rank
+end
+
+local function standing(id) return C_Reputation.GetFactionDataByID(id).reaction end
+local function done(id) return C_QuestLog.IsQuestFlaggedCompleted(id) end
+local function onQuest(id) return C_QuestLog.IsOnQuest(id) end
+
+-- A secret or unreadable level passes through; the callers refuse it.
+local function lookAhead(own)
+	local ahead = ns.db and ns.db.prefs.ahead or 0
+	if ahead == 0 or ns.Secret(own) or type(own) ~= "number" then return own end
+	return math.min(60, own + ahead)
+end
+
+-- The ns.Zones key for a map the player stands on: a dungeon's lower floor counts as the floor its map group lists, a
+-- cave or sub-map as the nearest listed parent; the map itself when nothing matches.
+local function zoneKey(id)
+	local zones, at = ns.Zones or NONE, id
+	for _ = 1, 8 do
+		if not at or zones[at] then return at or id end
+		local group = C_Map.GetMapGroupID and C_Map.GetMapGroupID(at)
+		for _, floor in ipairs(group and C_Map.GetMapGroupMembersInfo(group) or NONE) do if zones[floor.mapID] then return floor.mapID end end
+		local info = C_Map.GetMapInfo and C_Map.GetMapInfo(at)
+		at = info and info.parentMapID
+	end
+	return id
+end
+
+function Suggest.Context(level)
+	local _, class = UnitClass("player")
+	local own, zone = UnitLevel("player"), C_Map and C_Map.GetBestMapForUnit("player")
+	if zone then zone = zoneKey(zone) end
+	local here = zone and ns.Zones and ns.Zones[zone]
+	return {
+		class = class, level = level or lookAhead(own), playerLevel = own, spec = ns.Spec.Current(), faction = UnitFactionGroup("player"),
+		zone = zone, cont = here and here.cont, money = GetMoney(), skills = lazy(skill), standing = lazy(standing), done = lazy(done),
+		onQuest = lazy(onQuest),
+	}
+end

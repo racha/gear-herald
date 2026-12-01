@@ -1,0 +1,376 @@
+-- Suggest: ordering, faction skip, look-ahead, hands rules, bags and AH: lua tests/suggest_spec.lua
+local here = (arg and arg[0] or ""):match("^(.*)[/\\]") or "."
+local zones = { [1436] = { name = "Westfall", cont = 1415 }, [1411] = { name = "Durotar", cont = 1414 }, [291] = { name = "Deadmines", cont = 1415, inst = true, ent = { 1436, 42, 71 } } }
+local items = {
+	-- Chest (slot 5): leather quest (easy, big), leather drop in the Deadmines (hard, 20% bigger), a Horde-only quest.
+	[100] = { slot = 5, cls = 4, sub = 2, q = 2, il = 20, rl = 18, stats = { agi = 10 }, src = { { t = "quest", id = 1, zone = 1436, lvl = 18 } } },
+	[101] = { slot = 5, cls = 4, sub = 2, q = 3, il = 24, rl = 19, stats = { agi = 11 }, src = { { t = "drop", id = 2, zone = 291, inst = true, boss = true }, { t = "vendor", id = 6, zone = 1436, rep = { f = 72, s = 6 } } } },
+	[102] = { slot = 5, cls = 4, sub = 2, q = 2, il = 20, rl = 18, stats = { agi = 30 }, src = { { t = "quest", id = 3, zone = 1411, fac = 2 } } },
+	-- Look-ahead: required level 22.
+	[103] = { slot = 5, cls = 4, sub = 2, q = 2, il = 26, rl = 22, stats = { agi = 40 }, src = { { t = "vendor", id = 4, zone = 1436, cost = 100 } } },
+	-- Plate: never for a rogue.
+	[104] = { slot = 5, cls = 4, sub = 4, q = 2, il = 40, rl = 10, stats = { agi = 99 }, src = { { t = "vendor", id = 5, zone = 1436 } } },
+	-- Weapons: a 2H mace (rogues can't), a one-hand sword, a dagger.
+	[110] = { slot = 17, cls = 2, sub = 5, rl = 10, stats = { agi = 50 }, dps = 20, src = { { t = "world" } } },
+	[111] = { slot = 13, cls = 2, sub = 7, rl = 10, stats = { agi = 5 }, dps = 10, src = { { t = "vendor", zone = 1436 } } },
+	-- Rings.
+	[120] = { slot = 11, cls = 4, sub = 0, rl = 15, stats = { agi = 8 }, src = { { t = "quest", zone = 1436 } } },
+	-- Data error: stats is not a table. Scored under pcall, skipped with one line.
+	[130] = { slot = 7, cls = 4, sub = 2, rl = 10, stats = "broken", src = { { t = "quest", zone = 1436 } } },
+	-- Live stats, best roll, hit cap, off hand (checked at the end).
+	[140] = { slot = 10, cls = 4, sub = 2, rl = 10, era = true, stats = { agi = 1 }, src = { { t = "quest", zone = 1436 } } },
+	[141] = { slot = 9, cls = 4, sub = 2, rl = 10, rs = true, stats = { sta = 1 }, rsMean = { agi = 20 }, src = { { t = "quest", zone = 1436 } } },
+	[150] = { slot = 3, cls = 4, sub = 2, rl = 10, stats = { hit = 30 }, src = { { t = "quest", zone = 1436 } } },
+	[151] = { slot = 3, cls = 4, sub = 2, rl = 10, stats = { agi = 12 }, src = { { t = "quest", zone = 1436 } } },
+	-- A Mage-only quest reward (class mask 128) for the neck.
+	[170] = { slot = 2, cls = 4, sub = 0, rl = 10, stats = { int = 20, sp = 20 }, src = { { t = "quest", id = 9, zone = 1436, cls = 128 } } },
+	-- Locked sources: a Horde reputation vendor's cloak; boots from two priest-only quests, one per faction.
+	[180] = { slot = 16, cls = 4, sub = 1, rl = 10, stats = { agi = 10 }, src = { { t = "vendor", id = 7, zone = 1436, fac = 2, rep = { f = 510, s = 5 } } } },
+	[181] = { slot = 8, cls = 4, sub = 2, rl = 10, stats = { agi = 10 }, src = { { t = "quest", id = 10, zone = 1436, fac = 1, cls = 16 }, { t = "quest", id = 11, zone = 1411, fac = 2, cls = 16 } } },
+	[160] = { slot = 14, cls = 4, sub = 6, rl = 10, stats = { sta = 10 }, src = { { t = "vendor", zone = 1436 } } },
+	-- Waist: a bind-on-pickup leatherworking craft (bigger) and a bind-on-equip one. Head: a quest whose chain is level 24.
+	[190] = { slot = 6, cls = 4, sub = 2, rl = 10, bind = 1, stats = { agi = 20 }, src = { { t = "craft", prof = 165, skill = 100 } } },
+	[191] = { slot = 6, cls = 4, sub = 2, rl = 10, bind = 2, stats = { agi = 10 }, src = { { t = "craft", prof = 165, skill = 100 } } },
+	[192] = { slot = 1, cls = 4, sub = 2, rl = 10, stats = { agi = 10 }, src = { { t = "quest", id = 12, zone = 1436, lvl = 18, qlvl = 24 } } },
+}
+local W = dofile(here .. "/wow.lua")(here .. "/..", { items = items, zones = zones, class = "ROGUE", level = 20 })
+local Suggest = W.ns.Suggest
+W.login()
+
+local worn = {
+	[5] = { slot = 5, stats = { agi = 5 } }, [7] = { slot = 7, stats = { agi = 1 } },
+	[11] = { slot = 11, stats = { agi = 10 } }, [12] = { slot = 11, stats = { agi = 2 } },
+	[16] = { slot = 13, stats = { agi = 2 }, dps = 5 }, [17] = { slot = 13, stats = {}, dps = 4 },
+}
+local prefs = { src = {}, maxEffort = 5, onlyZone = false }
+local function ctx(extra)
+	local c = { class = "ROGUE", spec = "combat", level = 20, playerLevel = 20, faction = "Alliance", zone = 1436, cont = 1415, money = 10000, prefs = prefs, equipped = worn, bags = {} }
+	for k, v in pairs(extra or {}) do c[k] = v end
+	return c
+end
+local function ids(rows)
+	local out = {}
+	for i, r in ipairs(rows) do out[i] = r.itemID end
+	return table.concat(out, ",")
+end
+
+-- Ordering: rank = gain / (1 + effort·0.15); the easy quest beats the 20% bigger dungeon drop; Horde quest, look-ahead
+-- vendor item and plate are out.
+local chest = Suggest.For(5, ctx())
+assert(ids(chest) == "100,101", ids(chest))
+assert(chest[1].effort == 1 and chest[1].slot == 5 and chest[1].src.t == "quest" and chest[1].rank > chest[2].rank)
+-- srcs: every visible source easiest first, copies with their effort; the rep vendor (avoid by default) after the drop.
+local srcs = chest[2].srcs
+assert(#srcs == 2 and srcs[1].t == "drop" and srcs[1].effort == 3 and srcs[2].t == "vendor" and srcs[2].effort == 5 and chest[2].src == srcs[1])
+assert(srcs[1] ~= items[101].src[1] and items[101].src[1].effort == nil, "copies, data untouched")
+assert(chest[1].empty == false and #chest[1].srcs == 1)
+assert(math.abs(chest[1].gain - W.ns.Score.Pct(5, 5, 20)) < 1e-9 and chest[2].effort == 3)
+-- Faction: the Horde quest shows for a Horde player.
+assert(ids(Suggest.For(5, ctx({ faction = "Horde" }))):find("^102"))
+-- Look-ahead: level 22 shows the vendor item; quest level stays measured against the player.
+local ahead = Suggest.For(5, ctx({ level = 22 }))
+assert(ahead[1].itemID == 103 and ahead[1].rl == 22)
+-- future marks only rows above the player's own level (20), with the required level.
+for _, row in ipairs(ahead) do assert(row.future == (row.rl > 20 and row.rl or nil), row.itemID) end
+assert(ahead[1].future == 22 and chest[1].future == nil)
+-- The pref widens the player's list: Suggest.All() shows the level 22 item only with ahead >= 2, marked future.
+local function listed(id) for _, row in ipairs(Suggest.All()[5] or {}) do if row.itemID == id then return row end end end
+assert(not listed(103), "ahead 0: not listed")
+W.ns.db.prefs.ahead = 2
+W.ns.Fire("EG_PREFS_CHANGED")
+assert(listed(103) and listed(103).future == 22 and not listed(100).future, "ahead 2: listed and marked")
+W.ns.db.prefs.ahead = 1
+W.ns.Fire("EG_PREFS_CHANGED")
+assert(not listed(103), "ahead 1: still out of reach")
+W.ns.db.prefs.ahead = 0
+W.ns.Fire("EG_PREFS_CHANGED")
+-- Preferences flow through: Never dungeon and reputation drops the drop.
+assert(ids(Suggest.For(5, ctx({ prefs = { src = { dungeon = "never", rep = "never" }, maxEffort = 5 } }))) == "100")
+
+-- Class mask: the mage-only quest neck is hidden for the rogue and offered to a mage.
+assert(ids(Suggest.For(2, ctx())) == "")
+assert(ids(Suggest.For(2, ctx({ class = "MAGE", spec = "fire" }))) == "170")
+-- No visible source, no row: the other faction's reputation vendor; quests only another class may take, either faction.
+assert(ids(Suggest.For(15, ctx())) == "" and ids(Suggest.For(15, ctx({ faction = "Horde" }))) == "180")
+assert(ids(Suggest.For(8, ctx())) == "" and ids(Suggest.For(8, ctx({ faction = "Horde" }))) == "")
+
+-- Rings: against the weaker one. Weapons: no 2H mace for a rogue; one-hander in the weaker hand.
+local ring = Suggest.For(11, ctx())
+assert(#ring == 1 and ring[1].slot == 12)
+assert(#Suggest.For(12, ctx()) == 1)
+local hands = Suggest.For(17, ctx())
+assert(#hands == 1 and hands[1].itemID == 111)
+-- Tank hides 2H: a protection warrior never sees the 2H mace; arms sees it.
+local warrior = ctx({ class = "WARRIOR", spec = "prot", equipped = { [16] = { slot = 13, stats = {}, dps = 1 } } })
+for _, r in ipairs(Suggest.For(16, warrior)) do assert(r.itemID ~= 110) end
+warrior.spec = "arms"
+assert(Suggest.For(16, warrior)[1].itemID == 110)
+
+-- Bags: effort 0 and the bag row replaces the DB row of the same item.
+local bagged = Suggest.For(5, ctx({ bags = { { itemID = 101, link = "|Hitem:101|h", slot = 5, cls = 4, sub = 2, rl = 19, stats = { agi = 16 } } } }))
+assert(bagged[1].itemID == 101 and bagged[1].effort == 0 and bagged[1].src.t == "bag" and bagged[1].link and #bagged == 2)
+-- AH cache: an extra source, easier than the drop.
+W.ns.AHCache = { [101] = { price = 500, seen = 1 } }
+local ah = Suggest.For(5, ctx())
+assert(ah[1].itemID == 101 and ah[1].src.t == "ah" and ah[1].src.cost == 500)
+W.ns.AHCache = nil
+
+-- Bank: a row per bank item at effort 1 with src bank; an item in both the bags and the bank is the bag row, once.
+local stored = { itemID = 101, link = "|Hitem:101|h", slot = 5, cls = 4, sub = 2, rl = 19, stats = { agi = 16 } }
+local banked = Suggest.For(5, ctx({ bank = { stored } }))
+assert(ids(banked) == "101,100" and banked[1].effort == 1 and banked[1].src.t == "bank" and banked[1].link, ids(banked))
+local both = Suggest.For(5, ctx({ bags = { stored }, bank = { stored } }))
+assert(ids(both) == "101,100" and both[1].src.t == "bag" and both[1].effort == 0, "bag wins, shown once")
+Suggest.Ignored()[101] = true
+assert(ids(Suggest.For(5, ctx({ bank = { stored } }))) == "100", "ignored bank row gone")
+Suggest.Ignored()[101] = nil
+local avoided = ctx({ bank = { stored } })
+avoided.prefs = { src = { bank = "never" }, maxEffort = 5 }
+assert(ids(Suggest.For(5, avoided)) == "100", "bank = never hides the bank row, and its data row: you own it")
+
+-- The snapshot: written while the bank is open, from the character bank tabs only (container 6..14), kept when the
+-- bank reports no slots, capped at 200, and EG_BANK_CHANGED only when the list changed.
+local realContainer, realFromLink = C_Container, W.ns.Score.FromLink
+local tabs = { [6] = { "|Hitem:101|h", false, "|Hitem:100|h" }, [15] = { "|Hitem:104|h" } }
+C_Container = {
+	GetContainerNumSlots = function(bag) return tabs[bag] and #tabs[bag] or 0 end,
+	GetContainerItemLink = function(bag, i) return tabs[bag] and tabs[bag][i] or nil end,
+}
+W.ns.Score.FromLink = function(link) return link == "|Hitem:101|h" and stored or nil end
+local bankChanges = 0
+W.ns.On("EG_BANK_CHANGED", function() bankChanges = bankChanges + 1 end)
+W.fire("BAG_UPDATE_DELAYED")
+assert(#W.ns.Char().bank == 0 and bankChanges == 0, "nothing saved while the bank is closed")
+W.fire("BANKFRAME_OPENED")
+local saved = W.ns.Char().bank
+assert(#saved == 2 and saved[1] == "|Hitem:101|h" and saved[2] == "|Hitem:100|h" and bankChanges == 1, "character tab only, empty slot skipped")
+assert(#Suggest.Bank() == 1 and Suggest.Bank()[1] == stored and Suggest.InBank(101) and Suggest.InBank(100) and not Suggest.InBank(104))
+assert(Suggest.For(5, ctx())[1].src.t == "bank", "the default bank is the snapshot")
+W.fire("PLAYERBANKSLOTS_CHANGED")
+assert(bankChanges == 1, "same list, no message")
+tabs[6] = { "|Hitem:100|h" }
+W.fire("PLAYERBANKSLOTS_CHANGED")
+assert(bankChanges == 2 and #W.ns.Char().bank == 1 and not Suggest.InBank(101), "a change is saved and the id set follows")
+tabs = {}
+W.fire("BAG_UPDATE_DELAYED")
+assert(#W.ns.Char().bank == 1 and bankChanges == 2, "no slots reported: the list is kept")
+tabs[6] = {}
+for i = 1, 250 do tabs[6][i] = "|Hitem:100|h" end
+W.fire("BAG_UPDATE_DELAYED")
+assert(#W.ns.Char().bank == 200, "capped")
+W.fire("BANKFRAME_CLOSED")
+tabs[6] = { "|Hitem:101|h" }
+W.fire("BAG_UPDATE_DELAYED")
+assert(#W.ns.Char().bank == 200, "closed bank: nothing saved")
+W.ns.Char().bank = {}
+W.ns.Fire("EG_BANK_CHANGED")
+C_Container, W.ns.Score.FromLink = realContainer, realFromLink
+assert(not Suggest.InBank(101) and #Suggest.Bank() == 0)
+
+-- Ignored items: never a row (data, bags, AH); hiding one untracks it; restoring brings it back. Each change fires
+-- EG_PREFS_CHANGED, which clears the caches.
+local changes, removed = 0, {}
+W.ns.On("EG_PREFS_CHANGED", function() changes = changes + 1 end)
+W.ns.Track = { Remove = function(id) removed[#removed + 1] = id end }
+assert(type(W.ns.Char().ignored) == "table" and Suggest.Ignored() == W.ns.Char().ignored, "per character")
+Suggest.Ignore(101, true)
+assert(Suggest.Ignored()[101] == true and removed[1] == 101 and changes == 1, "ignore stores, untracks, fires")
+assert(ids(Suggest.For(5, ctx())) == "100", "ignored data row gone")
+assert(ids(Suggest.For(5, ctx({ bags = { { itemID = 101, link = "|Hitem:101|h", slot = 5, cls = 4, sub = 2, rl = 19, stats = { agi = 16 } } } }))) == "100", "ignored bag row gone")
+W.ns.AHCache = { [101] = { price = 500, seen = 1 } }
+assert(ids(Suggest.For(5, ctx())) == "100", "ignored AH row gone")
+W.ns.AHCache = nil
+Suggest.Ignore(101, false)
+assert(Suggest.Ignored()[101] == nil and #removed == 1 and changes == 2, "restore clears, untracks nothing")
+assert(ids(Suggest.For(5, ctx())) == "100,101", "restored")
+W.ns.Track = nil
+
+-- A bind-on-pickup craft needs the profession at its rank; the bind-on-equip one shows without it.
+assert(ids(Suggest.For(6, ctx())) == "191" and ids(Suggest.For(6, ctx({ skills = { [165] = 99 } }))) == "191")
+assert(ids(Suggest.For(6, ctx({ skills = { [165] = 100 } }))) == "190,191")
+-- A quest chain above the level + 3 is hidden; look-ahead to 21 reaches it.
+assert(ids(Suggest.For(1, ctx())) == "" and ids(Suggest.For(1, ctx({ level = 21 }))) == "192")
+
+-- All slots: the best row per slot, sorted; the broken item is skipped with one chat line.
+local all = Suggest.For("all", ctx())
+local per = {}
+for _, r in ipairs(all) do
+	assert(not per[r.slot], "one row per slot")
+	per[r.slot] = r
+end
+assert(per[5].itemID == 100 and per[12] and per[17] and not per[7])
+for i = 2, #all do assert(all[i - 1].rank >= all[i].rank) end
+Suggest.For("all", ctx())
+local n = 0
+for _, line in ipairs(W.lines) do if line:find("could not be scored") then n = n + 1 end end
+assert(n == 1)
+
+-- Era/effect items use live stats once cached; unrolled suffix items the pool mean (rsMean) when known.
+C_Item = { GetItemStats = function(link) if link == "item:140" then return { ITEM_MOD_AGILITY_SHORT = 25 } end end }
+local glove = Suggest.For(10, ctx({ equipped = { [10] = { slot = 10, stats = { agi = 5 } } } }))
+assert(glove[1].itemID == 140 and math.abs(glove[1].gain - W.ns.Score.Pct(20, 5, 20)) < 1e-9, "live stats")
+C_Item = nil
+local wrist = { [9] = { slot = 9, stats = { agi = 5 } } }
+local rolled = Suggest.For(9, ctx({ equipped = wrist }))
+assert(rolled[1].itemID == 141 and rolled[1].reason == nil, "unrolled suffix: the pool mean")
+
+-- Hit past the cap (5% plus the DW white-hit share to 24% while leveling) counts nothing: the agility item wins.
+local shoulder = { [3] = { slot = 3, stats = { agi = 1 } } }
+assert(Suggest.For(3, ctx({ equipped = shoulder, totals = {} }))[1].itemID == 150, "uncapped: hit wins")
+local capped = Suggest.For(3, ctx({ equipped = shoulder, totals = { hit = 240 } }))
+assert(capped[1].itemID == 151 and #capped == 1)
+
+-- Off hand: a protection warrior sees shields there, not one-handers; fury the reverse.
+local function offhand(spec)
+	local out = {}
+	for _, r in ipairs(Suggest.For(17, ctx({ class = "WARRIOR", spec = spec, equipped = {} }))) do out[r.itemID] = true end
+	return out
+end
+local p, f = offhand("prot"), offhand("fury")
+assert(p[160] and not p[111] and f[111] and not f[160])
+
+-- An unknown spec gives nothing rather than an error.
+assert(#Suggest.For(5, ctx({ spec = "nope" })) == 0)
+
+-- empty: a slot with nothing worn.
+assert(Suggest.For(5, ctx({ equipped = {} }))[1].empty == true)
+
+-- Live required level: the client's level above ours drops the row; 0 or 1 does not replace the quest's gate.
+local clientLevel = {}
+C_Item = { GetItemInfo = function(id) if clientLevel[id] then return "n", "l", 2, 20, clientLevel[id] end end }
+clientLevel[100] = 1
+local row = Suggest.For(5, ctx())[1]
+assert(row.itemID == 100 and row.rl == 18)
+clientLevel[103] = 20
+assert(Suggest.For(5, ctx())[1].itemID == 103 and Suggest.For(5, ctx())[1].rl == 20, "client says 20: shown at 20")
+local W2 = dofile(here .. "/wow.lua")(here .. "/..", { items = items, zones = zones, class = "ROGUE", level = 20, item = { GetItemInfo = function(id) if id == 100 then return "n", "l", 2, 20, 21 end end } })
+W2.login()
+for _, r in ipairs(W2.ns.Suggest.For(5, ctx())) do assert(r.itemID ~= 100, "client level 21 above 20: dropped") end
+
+-- Stubs: no stats in the data; skipped until the client has stats and info, then scored (below green needs a quest).
+local stubs = {
+	[300] = { slot = 6, cls = 4, sub = 2, stub = true, lv = 18, src = { { t = "drop", zone = 1436 } } },
+	[301] = { slot = 6, cls = 4, sub = 2, stub = true, lv = 19, src = { { t = "drop", zone = 1436 } } },
+	[302] = { slot = 9, cls = 4, sub = 2, era = true, rl = 15, stats = {}, src = { { t = "quest", zone = 1436 } } },
+	[303] = { slot = 9, cls = 4, sub = 2, era = true, rl = 2, stats = {}, src = { { t = "quest", zone = 1436 } } },
+}
+for id = 1, 95 do stubs[400 + id] = { slot = 7, cls = 4, sub = 2, stub = true, lv = 12 + id % 9, src = { { t = "drop", zone = 1436 } } } end
+local loaded, requests, ticks, fired = {}, {}, {}, 0
+local S = dofile(here .. "/wow.lua")(here .. "/..", {
+	items = stubs, zones = zones, class = "ROGUE", level = 20,
+	item = {
+		GetItemStats = function(link) local id = tonumber(link:match("%d+")) if loaded[id] then return { ITEM_MOD_AGILITY_SHORT = 20 } end end,
+		GetItemInfo = function(id) if loaded[id] then return "n", "l", loaded[id], 20, 15 end end,
+		RequestLoadItemDataByID = function(id) requests[#requests + 1] = id end,
+	},
+	timer = { After = function(_, fn) ticks[#ticks + 1] = fn end },
+})
+S.login()
+S.ns.On("EG_ITEMS_LOADED", function() fired = fired + 1 end)
+local SS = S.ns.Suggest
+local waist = { [6] = { slot = 6, stats = { agi = 2 } } }
+assert(#SS.For(6, ctx({ equipped = waist })) == 0, "stub skipped before the client has it")
+loaded[300], loaded[301] = 2, 1
+local got = SS.For(6, ctx({ equipped = waist }))
+assert(#got == 1 and got[1].itemID == 300 and got[1].rl == 15, "scored from live data; 301 is grey without a quest")
+
+-- Warm: the level window (10 below to the player's level) of era/fx/stub items without live stats, 40 per tick.
+SS.Warm()
+assert(#requests == 40 and SS.Warming() and #ticks == 1, "first batch at once, the rest on the timer")
+SS.Warm()
+assert(#requests == 40, "no-op while running")
+table.remove(ticks, 1)()
+assert(#requests == 80)
+table.remove(ticks, 1)()
+assert(#requests == 96 and not SS.Warming() and #ticks == 0, "95 stub legs and item 302; 303 below the window, 300 and 301 loaded")
+S.fire("ITEM_DATA_LOAD_RESULT", requests[1], true)
+S.fire("ITEM_DATA_LOAD_RESULT", requests[2], true)
+assert(#ticks == 1 and fired == 0, "one flush per tick")
+table.remove(ticks, 1)()
+assert(fired == 1)
+S.fire("ITEM_DATA_LOAD_RESULT", 999999, true)
+assert(#ticks == 0, "items we did not ask for are ignored")
+
+-- All: one cached table per generation, rows per slot; Top filters to the slot; prefs, items and quests clear it.
+local all = SS.All()
+assert(SS.All() == all and type(all[6]) == "table" and all[12] == all[11])
+assert(#SS.Top(6, 5) == 1 and SS.Top(6, 5)[1].itemID == 300 and #SS.Top(6, 0) == 0 and #SS.Top(2, 3) == 0)
+for _, event in ipairs({ "EG_PREFS_CHANGED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN", "ZONE_CHANGED_NEW_AREA", "EG_AH_SCANNED", "PLAYER_EQUIPMENT_CHANGED" }) do
+	S.ns.Fire(event)
+	assert(SS.All() ~= all, event)
+	all = SS.All()
+end
+
+-- Context: skills from the client, lazy standing / done / onQuest; failing or secret calls count as false.
+local Q = dofile(here .. "/wow.lua")(here .. "/..", {
+	skillInfo = { GetSkillLineInfoByID = function(id) if id == 165 then return { skillID = 165, rank = 95 } end end },
+	reputation = { GetFactionDataByID = function(id) if id == 72 then return { reaction = 6 } end end },
+	questLog = { IsQuestFlaggedCompleted = function(id) return id == 7 end, IsOnQuest = function() return "secret" end },
+})
+Q.login()
+issecretvalue = function(v) return v == "secret" end
+local qc = Q.ns.Suggest.Context()
+assert(qc.skills[165] == 95 and qc.skills[164] == false and qc.standing[72] == 6 and qc.standing[47] == false and qc.done[7] == true and qc.done[8] == false and qc.onQuest[7] == false)
+issecretvalue = nil
+
+-- Context level: own level plus prefs.ahead, at most 60; an explicit level wins; playerLevel stays.
+assert(qc.level == 20 and qc.playerLevel == 20, "ahead 0")
+Q.ns.db.prefs.ahead = 3
+qc = Q.ns.Suggest.Context()
+assert(qc.level == 23 and qc.playerLevel == 20 and Q.ns.Suggest.Context(25).level == 25, "ahead 3")
+Q.level = 59
+Q.ns.db.prefs.ahead = 5
+qc = Q.ns.Suggest.Context()
+assert(qc.level == 60 and qc.playerLevel == 59, "59 + 5 stops at 60")
+Q.level = 60
+assert(Q.ns.Suggest.Context().level == 60, "level 60: look-ahead does nothing")
+
+-- Context zone: a dungeon's lower floor counts as its listed floor, a cave as its listed parent; unknown maps stay.
+local map = C_Map
+Q.ns.Zones = { [291] = { name = "Deadmines", cont = 1415, inst = true }, [1436] = { name = "Westfall", cont = 1415 } }
+local function at(id) C_Map = { GetBestMapForUnit = function() return id end, GetMapGroupID = function(m) return (m == 291 or m == 292) and 7 or nil end,
+	GetMapGroupMembersInfo = function() return { { mapID = 291 }, { mapID = 292 } } end, GetMapInfo = function(m) return { parentMapID = m == 1500 and 1436 or 0 } end } end
+at(292)
+assert(Q.ns.Suggest.Context().zone == 291 and Q.ns.Suggest.Context().cont == 1415, "Deadmines floor 2")
+at(1500)
+assert(Q.ns.Suggest.Context().zone == 1436, "a cave in Westfall")
+at(9999)
+assert(Q.ns.Suggest.Context().zone == 9999 and Q.ns.Suggest.Context().cont == nil, "unknown map")
+C_Map = map
+
+-- Effects, events, copies: the view carries itemID so Score.Fx finds the entry (ns.Items stays as it is); an event-only
+-- item is hidden until events are allowed; a dupOf copy ranks right behind its sourced twin.
+local fxItems = {
+	[400] = { slot = 2, cls = 4, sub = 0, rl = 10, stats = { agi = 4 }, src = { { t = "quest", zone = 1436 } } },
+	[401] = { slot = 2, cls = 4, sub = 0, rl = 10, stats = { agi = 6 }, src = { { t = "quest", zone = 1436 } } },
+	[402] = { slot = 2, cls = 4, sub = 0, rl = 10, stats = { agi = 30 }, src = { { t = "drop", zone = 1436, evt = true } } },
+	[403] = { slot = 2, cls = 4, sub = 0, rl = 10, stats = { agi = 9 }, dupOf = 404, src = { { t = "world" } } },
+	[404] = { slot = 2, cls = 4, sub = 0, rl = 10, stats = { agi = 8 }, src = { { t = "drop", zone = 1436 } } },
+}
+local X = dofile(here .. "/wow.lua")(here .. "/..", { items = fxItems, zones = zones, class = "ROGUE", level = 20 })
+X.login()
+X.ns.Effects, X.ns.FxLeft = { [400] = { { k = "stat", s = "agi", v = 5, up = 1, n = "Quick" } } }, {}
+local neck = X.ns.Suggest.For(2, ctx())
+assert(ids(neck) == "400,404,403,401", ids(neck))
+assert(fxItems[400].itemID == nil and math.abs(neck[1].gain - X.ns.Score.Pct(9, 0, 20)) < 1e-9, "4 agi + 5 from the effect")
+neck = X.ns.Suggest.For(2, ctx({ prefs = { src = { event = "normal" }, maxEffort = 5, onlyZone = false } }))
+assert(neck[1].itemID == 402 and neck[1].src.t == "drop", "events allowed")
+
+-- The full data: Suggest.All() for a level 30 Ret paladin with nothing worn.
+local full = {}
+assert(loadfile(here .. "/../Data/Items.lua"))("GearHerald", full)
+local zonesFull = {}
+assert(loadfile(here .. "/../Data/Zones.lua"))("GearHerald", zonesFull)
+local F = dofile(here .. "/wow.lua")(here .. "/..", { items = full.Items, zones = zonesFull.Zones, class = "PALADIN", level = 30, points = { 0, 0, 20 } })
+F.login()
+local t0 = os.clock()
+F.ns.Suggest.All()
+local cold = (os.clock() - t0) * 1000
+F.fire("PLAYER_EQUIPMENT_CHANGED")
+t0 = os.clock()
+local rows = F.ns.Suggest.All()
+local ms = (os.clock() - t0) * 1000
+io.stdout:write(string.format("suggest_spec: Suggest.All() on the full Items.lua: %.0f ms (first call with the class index %.0f ms)\n", ms, cold))
+assert(#rows[5] > 0 and ms < 100, ms)
+
+io.stdout:write("suggest_spec: all checks passed\n")

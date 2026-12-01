@@ -1,0 +1,42 @@
+## Interface: 16001
+## Title: Gear Herald
+## Notes: Upgrades for your level and spec, how easy each is to get, Auction House hunting and old-gear alerts. Type /gh.
+## Author: HouseLegend
+## Version: @project-version@
+## SavedVariables: GearHeraldDB
+## Category: Inventory
+## IconTexture: Interface\AddOns\GearHerald\Art\icon
+## X-License: GPL-3.0
+## X-Credits: Item sources from QuestieDB (Questie team), GPL-3.
+## X-Curse-Project-ID: 1845677
+## AddonCompartmentFunc: GearHerald_OnCompartmentClick
+
+Core.lua
+News.lua
+Data\Zones.lua
+Data\Items.lua
+Data\Names.lua
+Data\Effects.lua
+Data\Enchants.lua
+Data\WeightsLeveling.lua
+Weights.lua
+Spec.lua
+Score.lua
+Effort.lua
+Suggest.lua
+Enchant.lua
+Track.lua
+AH.lua
+Debug.lua
+UI\Pad.lua
+UI\CharDetail.lua
+UI\CharSettings.lua
+UI\CharTracked.lua
+UI\CharPage.lua
+UI\Tooltip.lua
+UI\Arrows.lua
+UI\Rolls.lua
+WhatsNew.lua
+UI\WhatsNew.lua
+UI\AHTab.lua
+UI\Guide.lua

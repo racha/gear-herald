@@ -1,0 +1,33 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  specs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: leafo/gh-actions-lua@v13
+        with:
+          luaVersion: "5.1.5"
+
+      - name: Syntax
+        run: find GearHerald -name '*.lua' -exec luac -p {} +
+
+      # data_spec and news_spec check the data and News.lua against the generators, which stay in the private repo.
+      - name: Specs
+        run: |
+          status=0
+          for spec in GearHerald/tests/*_spec.lua; do
+            case "$spec" in */data_spec.lua|*/news_spec.lua) continue ;; esac
+            echo "::group::$spec"
+            lua "$spec" || { echo "::error file=$spec::spec failed"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
