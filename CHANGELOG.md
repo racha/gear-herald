@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.0.1 — 2026-12-02
+
+### Fixes
+
+- **Character window keys:** pressing U, the PvP key or another Character window key while Gear Herald is open now switches pages cleanly instead of drawing that page under ours.
+- **Leveling picks:** armor and stamina always count, so plain armor upgrades are no longer missed at low level (Shadow priest, Combat rogue, Restoration druid), and tank shield picks no longer flip from one level to the next.
+- **Tracked items** with a random suffix ("of the Bear") keep the gain they were suggested with.
+- **Loot-roll advice and tooltips** update once an item has finished loading.
+- **Dual wield:** rogues from level 10, warriors and hunters from 20; druids are no longer offered an off-hand weapon.
+- **Hit rating** past the cap no longer counts for hunters or while you hold a two-hander.
+- The same ring, trinket or one-hander is no longer suggested for both of its slots.
+- **Enchant advice** near the hit cap counts the hit you really have.
+- **Auction House:** prices are kept per realm and faction, one character's scan no longer wipes another's prices, and a long list cut short by the page limit keeps its older prices.
+- **Special effects** are scored for eight more items, among them Spire of Hakkar, Iceblade Hacker and Princess Theradras' Scepter. Lion Horn of Stormwind now counts its armor.
+- **Controller:** the tour's "open the Gear Herald tab" step works with R1, the page keeps working when you turn the Gamepad UI on or off, and chat hints name the controller route.
+
+### Smoother
+
+- **In combat** the page and tooltips pause and catch up when the fight ends.
+- **Bag arrows** check ten times a second instead of every frame, and not at all while nothing is marked.
+- **/gh selftest** also prints the addon version, your client language and the bag, Auction House and map addons you run, for bug reports.
+
+### Build
+
+- Golden set rebuilt (488/500, strict), the data build stops without a harvest for the current client build, stale AI estimates are found by hash, and the public repo carries the data generators.
+
 ## 1.0.0 — 2026-12-02
 
 First release. Gear Herald finds gear upgrades for your level and spec, and tells you where to get them.

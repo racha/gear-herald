@@ -4,9 +4,9 @@
 -- header with progress bar, numbered steps with who, where, levels and live quest objectives, Untrack and Show in Easy
 -- Gear. When the store reports an item obtained ("Gear obtained") or one can be got in the zone you entered ("Tracked gear here", EG_TRACKED_HERE), a loot-toast-style frame says so.
 -- Left click on it fires EG_SHOW_TRACKED(itemID) ("Tracked gear here") or EG_SHOW_SLOT(itemID, slot) ("Gear obtained"),
--- right click dismisses it; hover holds it. With the Character window closed the left click also opens it: a secure
--- button of ours over the toast clicks CharacterMicroButton (opening the window from our code taints it, see
--- docs/probe-results.md R2b). That button sits on UIParent at the toast's spot, never anchored to the toast, so the toast
+-- EG_TOGGLE_WINDOW for one without a slot; right click dismisses it; hover holds it. With the Character window closed
+-- the left click also opens it: a secure button of ours over the toast clicks CharacterMicroButton (opening the window
+-- from our code taints it, see docs/probe-results.md R2b). That button sits on UIParent at the toast's spot, never anchored to the toast, so the toast
 -- stays unprotected; it hides for combat, when a click says "Press C" instead. Own frames only.
 --   CharTracked.Rows(blocks)   pure: { { kind = "item", block } } in store order, or { { kind = "empty" } }.
 --   CharTracked.Progress(block) -> done, total, current   steps done, steps, index of the current step (nil when all done).
@@ -635,7 +635,8 @@ local function toastClick(_, mouse)
 	toast:Hide()
 	if mouse ~= "LeftButton" then return end
 
-	ns.Fire(e.label and "EG_SHOW_TRACKED" or "EG_SHOW_SLOT", e.id, e.slot)
+	-- EG_SHOW_SLOT needs the slot; without one the page just opens, since the secure button may have opened the window.
+	ns.Fire((e.label and "EG_SHOW_TRACKED") or (e.slot and "EG_SHOW_SLOT") or "EG_TOGGLE_WINDOW", e.id, e.slot)
 end
 
 local function fadeOut(group, delay, order)

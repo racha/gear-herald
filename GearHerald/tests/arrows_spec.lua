@@ -171,3 +171,22 @@ local arrowAt = ah.points[#ah.points - 1]
 assert(arrowAt[1] == "RIGHT" and arrowAt[3] == "LEFT" and arrowAt[4] == -2 and arrowAt[5] == 0, "the AH arrow sits 2 px left of the icon, centred")
 local place = A.PLACE.ah
 assert(place[1] + -place[5] <= 24 - 4, "arrow and gap stay inside the 24 px between the price cell and the icon")
+
+-- Level follow: on the 0.1 s tick, not every frame, and not at all while no overlay is wanted.
+local levelReads = 0
+function suffixRow.GetFrameLevel()
+	levelReads = levelReads + 1
+	return 3
+end
+local onUpdate = made[1].scripts.OnUpdate
+onUpdate(made[1], 0.01)
+assert(levelReads == 0, "no follow between ticks")
+onUpdate(made[1], 0.1)
+assert(levelReads == 1, "the tick follows the wanted overlay")
+ns.db.prefs.arrows = false
+ns.Fire("EG_PREFS_CHANGED")
+ns.db.prefs.arrows = nil
+assert(ah.want == false)
+AuctionHouseFrame = nil
+onUpdate(made[1], 0.1)
+assert(levelReads == 1, "nothing wanted: no follow")

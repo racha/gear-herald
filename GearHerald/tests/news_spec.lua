@@ -1,6 +1,9 @@
 -- tools/make_news.py on a fixture changelog, and --check on the real one: lua GearHerald/tests/news_spec.lua
 local here = (arg and arg[0] or ""):match("^(.*)[/\\]") or "."
 local root = here .. "/../.."
+local probe = io.open(root .. "/tools/make_news.py")
+if not probe then return print("news_spec: skipped, tools/ absent") end
+probe:close()
 local tool = 'python3 -I "' .. root .. '/tools/make_news.py" '
 
 local FIXTURE = [[

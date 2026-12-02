@@ -190,6 +190,10 @@ local function qualityColor(q)
 	return 1, 1, 1
 end
 
+-- Item id -> { [fontString] = refill }: one load callback per item, and a refresh repeated while it loads only replaces
+-- that font string's refill.
+local loading = {}
+
 -- Uncached items read RETRIEVING_ITEM_INFO until the client has them; refill decides whether the text still shows id.
 local function setName(text, id, refill)
 	local name, _, quality = C_Item.GetItemInfo(id)
@@ -201,7 +205,18 @@ local function setName(text, id, refill)
 	text:SetTextColor(GRAY_FONT_COLOR:GetRGB())
 	-- Through Suggest too: an item the client cannot load (removed on Forever) then drops out of the list.
 	ns.Suggest.Load(id)
-	if Item and Item.CreateFromItemID then Item:CreateFromItemID(id):ContinueOnItemLoad(refill) end
+	if loading[id] then
+		loading[id][text] = refill
+		return
+	end
+	if not (Item and Item.CreateFromItemID) then return end
+
+	loading[id] = { [text] = refill }
+	Item:CreateFromItemID(id):ContinueOnItemLoad(function()
+		local refills = loading[id]
+		loading[id] = nil
+		for _, fn in pairs(refills) do fn() end
+	end)
 end
 CharPage.SetName = setName
 
@@ -530,7 +545,7 @@ local function updateChip()
 	chip.auto:SetShown(not char or char.spec == "auto")
 end
 
-local schedule
+local schedule, combatDirty
 
 local function refresh()
 	local lv = UnitLevel("player")
@@ -548,14 +563,16 @@ local function refresh()
 	showDetail()
 end
 
--- Throttled; a hidden page is not refreshed, it refreshes on its next show.
+-- Throttled; a hidden page is not refreshed, it refreshes on its next show. In combat the page keeps what it shows and
+-- refreshes once when the fight ends (PLAYER_REGEN_ENABLED below).
 schedule = function()
 	if not (panel and panel:IsShown()) or pending then return end
 
 	pending = true
 	C_Timer.After(THROTTLE, guard("refresh", function()
 		pending = false
-		if panel:IsShown() then refresh() end
+		if not panel:IsShown() then return end
+		if InCombatLockdown() then combatDirty = true else refresh() end
 	end))
 end
 
@@ -1085,11 +1102,11 @@ local function artTop(left, right)
 end
 
 -- HIGH like the native pages, so the faded HIGH lists and side panes under us (Skills, Reputation, Currency, Statistics)
--- take no mouse; down to CharacterFrame's strata while the world map shows, so the map draws over us.
--- ponytail: only the world map is handled; other windows over the page (spellbook, quest log) need the same hook.
+-- take no mouse. Dropping to MEDIUM while the world map showed left the shown page undrawn in game (1.0.1 test), so the
+-- strata never changes while the page shows.
+-- ponytail: a window dragged over the Character window (map, spellbook) draws under our page; same as before 1.0.0.
 local function layer(left, right)
-	local map = WorldMapFrame
-	panel:SetFrameStrata(map and map:IsShown() and CharacterFrame:GetFrameStrata() or strataAbove(CharacterFrame))
+	panel:SetFrameStrata(strataAbove(CharacterFrame))
 	panel:SetFrameLevel(artTop(left, right) + 5)
 	list:SetFrameLevel(leftBlock:GetFrameLevel() + 2)
 	chip:SetFrameLevel(list:GetFrameLevel() + 4)
@@ -1338,9 +1355,10 @@ local function onCharacterShow()
 	placeTabIcon(0, 0)
 	button.icon:SetSize(50, 50)
 	button.icon:SetTexCoord(0.03125, 0.96875, 0.03125, 0.96875)
-	ns.debug("charpage: tab %dx%d, last %dx%d, last icon %dx%d", button:GetWidth(), button:GetHeight(), last:GetWidth(), last:GetHeight(), last.Icon:GetWidth(), last.Icon:GetHeight())
 	button:Show()
 	padTab()
+	local icon = last.Icon
+	ns.debug("charpage: tab %dx%d, last %dx%d, last icon %dx%d", button:GetWidth(), button:GetHeight(), last:GetWidth(), last:GetHeight(), icon and icon:GetWidth() or 0, icon and icon:GetHeight() or 0)
 	if not pendingOpen then return end
 
 	pendingOpen = false
@@ -1359,29 +1377,15 @@ local function hook(owner, name, fn)
 	hooksecurefunc(owner, name, guard(name, fn))
 end
 
--- The map changes our strata (layer); detail and guide levels follow the right block again in showDetail.
-local function relayer()
-	if not panel:IsShown() then return end
-
-	anchor()
-	showDetail()
-end
-
-local mapHooked
-local function hookMap()
-	if mapHooked or not WorldMapFrame then return end
-
-	mapHooked = true
-	WorldMapFrame:HookScript("OnShow", guard("map shown", relayer))
-	WorldMapFrame:HookScript("OnHide", guard("map hidden", relayer))
-end
-
 ns.On("PLAYER_LOGIN", function()
 	if not CharacterFrame then return ns.debug("charpage: CharacterFrame missing at login") end
 
 	build()
 	hook(CharacterFrame, "Show", onCharacterShow)
 	hook(CharacterFrame, "OnModeTabClicked", function() panel:Hide() end)
+	-- A keybind (ToggleCharacter: Reputation, Skills, ...) switches the native page without OnModeTabClicked. Our own
+	-- open path never calls ShowSubFrame; opening the window does, before Show, while the page is still hidden.
+	hook(CharacterFrame, "ShowSubFrame", function() panel:Hide() end)
 	-- SetRightPaneCollapsed -> RefreshRightPane shows/hides RightPaneHost; the detail moves between the right pane and
 	-- the list area, and expanding returns to the list with the detail on the right.
 	hook(CharacterFrame, "RefreshRightPane", function()
@@ -1402,9 +1406,6 @@ ns.On("PLAYER_LOGIN", function()
 		hook(SmartNavigation, "HideCursor", function() navFaded = false end)
 	end
 	if CharacterFrame.TabIndicators then hook(CharacterFrame.TabIndicators, "UpdateTabVisibility", fadeTabGlyph) end
-	if WorldMapFrame then return hookMap() end
-
-	ns.On("ADDON_LOADED", function(name) if name == "Blizzard_WorldMap" then hookMap() end end)
 end)
 
 function CharPage.Anchors() return panel and { tab = button, chip = chip, cog = cog, track = track, zone = zoneButton, list = list, detail = detail, page = panel } end
@@ -1419,7 +1420,7 @@ end)
 local function whenShown(fn, msg)
 	if not CharacterFrame:IsShown() then
 		pendingOpen, pendingWant = true, fn
-		return ns.log(msg or "Press C to open Gear Herald.")
+		return ns.log(msg or (padOn() and "Open the Character window to see Gear Herald." or "Press C to open Gear Herald."))
 	end
 
 	showPage()
@@ -1428,7 +1429,9 @@ end
 
 local function seeText(id)
 	local ok, _, link = pcall(C_Item.GetItemInfo, id)
-	if ok and link and not ns.Secret(link) then return "Press C to see " .. link .. " in Gear Herald." end
+	if not (ok and link) or ns.Secret(link) then return end
+
+	return (padOn() and "Open the Character window to see " or "Press C to see ") .. link .. " in Gear Herald."
 end
 
 ns.On("EG_TOGGLE_WINDOW", function() if panel then whenShown() end end)
@@ -1457,6 +1460,23 @@ local EVENTS = {
 	"EG_PREFS_CHANGED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN", "ZONE_CHANGED_NEW_AREA",
 }
 for _, event in ipairs(EVENTS) do ns.On(event, schedule) end
+ns.On("PLAYER_REGEN_ENABLED", function()
+	if not combatDirty then return end
+
+	combatDirty = false
+	schedule()
+end)
+-- Pad.Push is a no-op with the Gamepad UI off, so what was open before it was turned on has no layer yet.
+ns.On("EG_PAD_CHANGED", function()
+	if not (panel and ns.Pad) then return end
+
+	local layer = panel:IsShown() and pageLayer or tabLayer
+	ns.Pad.Pop(layer)
+	if layer == tabLayer then return padTab() end
+
+	ns.Pad.Push(pageLayer)
+	padFade()
+end)
 ns.On("EG_TRACK_CHANGED", function()
 	if not track then return end
 

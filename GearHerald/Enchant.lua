@@ -8,7 +8,8 @@
 --                            and inventory type mask (when set) take the item, allow takes the class, and the level reaches
 --                            it: skill <= min(300, 5 x level) for an enchanter's spell, rl <= level for an item. Value =
 --                            Score.Value of the stats plus weapon damage as DPS (wdmg / the worn weapon's speed). ctx defaults
---                            to Suggest.Context() (playerLevel, else level, and class), st to Score.State(). Cached per slot
+--                            to Suggest.Context() (playerLevel, else level, and class), st to Score.State(); capped stats count
+--                            on top of the real totals, the worn item's own rating kept. With both defaulted, cached per slot
 --                            until Suggest's cache would clear (gear, spec, level, bags, ratings, prefs, AH scan, loaded items,
 --                            zone, turned-in quest).
 local _, ns = ...
@@ -56,6 +57,15 @@ local function best(slot, ctx, st)
 	local level = ctx and (ctx.playerLevel or ctx.level)
 	if not (worn and ns.Enchants) or type(level) ~= "number" or ns.Secret(level) then return nil end
 
+	-- The enchant adds on top of the real totals: a state whose worn piece in slot has no stats to free (Score's parts
+	-- frees the worn piece's own rating as if replacing it).
+	local on, bare = {}, {}
+	for k, v in pairs(st) do on[k] = v end
+	for k, v in pairs(worn) do bare[k] = v end
+	bare.stats = NONE
+	on.worn = setmetatable({ [slot] = bare }, { __index = st.worn })
+	st = on
+
 	local current, now = Enchant.Of(worn.link), 0
 	if current then
 		local e = ns.Enchants[current]
@@ -84,14 +94,16 @@ local cache = {}
 local function clear() cache = {} end
 for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "COMBAT_RATING_UPDATE", "EG_PREFS_CHANGED", "EG_AH_SCANNED", "EG_ITEMS_LOADED", "ZONE_CHANGED_NEW_AREA", "QUEST_TURNED_IN" }) do ns.On(event, clear) end
 
+-- Only the player's own answer (default ctx and st) is cached: the key is the slot alone.
 function Enchant.Best(slot, ctx, st)
-	if cache[slot] ~= nil then return cache[slot] or nil end
+	local own = not (ctx or st)
+	if own and cache[slot] ~= nil then return cache[slot] or nil end
 
 	st = st or Score.State()
 	-- No state (a secret level, no spec yet): asked again next time, not cached as "none".
 	if not st then return nil end
 
 	local top = best(slot, ctx or ns.Suggest.Context(), st)
-	cache[slot] = top or false
+	if own then cache[slot] = top or false end
 	return top
 end

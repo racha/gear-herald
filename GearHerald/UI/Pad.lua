@@ -19,13 +19,15 @@
 --   Pad.Focus(layer, node)                focuses node; the region's own OnEnter runs (tooltip as on hover), OnLeave on leave.
 --   Pad.Focused(layer) -> node?           the focused node of layer.
 --   Pad.L                                 prompt strings: SELECT, BACK, CLOSE, SCROLL, PAUSED.
+--   EG_PAD_CHANGED                        fired when the Gamepad UI setting changes; open pages push their layer again.
 --
 -- layer = { owner = frame, nodes = fn() -> { node }, keys = { [KEY] = fn(layer, node) -> false passes the press on },
 --   prompts = fn(layer, node) -> { { key, label } } (default Select, then Back when keys.PAD2), footer = frame (footer
 --   anchor, default owner), scroll = bool (right stick scrolls the focused node's box), modal = bool,
 --   first = fn(nodes) -> node (default focus), native = the Blizzard panel the layer lives in (a layer without one takes the
---   nearest one below it) }. While SmartNavigation serves another panel (the bags opened, L2/R2), the layers step aside:
---   every press is the game's, the cursor dims, the footer hides. The engine keeps layer.focus and layer.list (the visible nodes).
+--   nearest one below it), through = bool (a press this layer would pass goes to the layer below first) }. While
+--   SmartNavigation serves another panel (the bags opened, L2/R2), the layers step aside: every press is the game's, the
+--   cursor dims, the footer hides. The engine keeps layer.focus and layer.list (the visible nodes).
 -- node = { region, key = stable id, select = fn (default region:Click()), onDir = fn(-1|1) -> false hands left/right
 --   back to focus movement, noSide = bool (reached with up/down only), box = ScrollBox the region is in, index = its
 --   data index }
@@ -375,6 +377,10 @@ local function onDown(self, key)
 
 	local layer = not away() and Pad.Top() or nil
 	local kind = Pad.Route(layer, key, paused)
+	if kind == "pass" and layer and layer.through then
+		layer = stack[#stack - 1]
+		kind = Pad.Route(layer, key, paused)
+	end
 	local used = kind ~= "pass" and press(layer, kind, key)
 	kept[key] = used
 	self:SetPropagateKeyboardInput(not used)
@@ -531,4 +537,5 @@ ns.On("CVAR_UPDATE", function(name)
 
 	apply()
 	paint()
+	ns.Fire("EG_PAD_CHANGED")
 end)

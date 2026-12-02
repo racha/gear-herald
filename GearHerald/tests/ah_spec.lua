@@ -1,10 +1,15 @@
 -- AH scan and cache: stale load, result merge, scan flow, cancel, rows: lua tests/ah_spec.lua
 local here = (arg and arg[0] or ""):match("^(.*)[/\\]") or "."
 local now = 1000000
-local items = { [100] = { slot = 5, rl = 10 }, [101] = { slot = 5, rl = 12 }, [102] = { slot = 7, rl = 12 } }
+-- 100..102 mail at the warrior's level; out of the scan's reach: 103 cloth, 104 above the level, 105 below prefs.behind.
+local items = {
+	[100] = { slot = 5, cls = 4, sub = 3, rl = 10 }, [101] = { slot = 5, cls = 4, sub = 3, rl = 12 }, [102] = { slot = 7, cls = 4, sub = 3, rl = 12 },
+	[103] = { slot = 5, cls = 4, sub = 1, rl = 15 }, [104] = { slot = 5, cls = 4, sub = 3, rl = 25 }, [105] = { slot = 5, cls = 4, sub = 3, rl = 5 },
+}
 local other = { at = 1, items = { [100] = { price = 1, seen = now } } }
 local db = { ah = { Realm = { at = now - 60, items = {
 	[100] = { price = 50, seen = now - 100 }, [101] = { price = 70, seen = now - 90000 }, [999] = { price = 1, seen = now }, [102] = "junk",
+	[103] = { price = 5, seen = now }, [104] = { price = 5, seen = now }, [105] = { price = 5, seen = now },
 } }, Other = other } }
 local W = dofile(here .. "/wow.lua")(here .. "/..", { db = db, items = items, class = "WARRIOR", level = 20 })
 
@@ -35,9 +40,11 @@ W.ns.On("EG_AH_SCANNED", function(complete) scanned[#scanned + 1] = complete end
 W.login()
 
 -- Load: stale (over a day), unknown and broken entries dropped; the saved table is the live cache; other realms kept.
+-- The old realm-only entry moves to the realm-faction key.
 local cache = W.ns.AHCache
 assert(cache[100].price == 50 and not cache[101] and not cache[999] and not cache[102], "stale and unknown dropped")
-assert(W.ns.db.ah.Realm.items == cache and W.ns.db.ah.Other == other and AH.LastScan() == now - 60)
+assert(W.ns.db.ah["Realm-Alliance"].items == cache and W.ns.db.ah.Realm == nil, "migrated")
+assert(W.ns.db.ah.Other == other and AH.LastScan() == now - 60)
 
 -- Merge: cheapest per itemID, ids the data lacks dropped, secret values skipped.
 issecretvalue = function(v) return v == "SECRET" end
@@ -66,7 +73,7 @@ assert(#sent == 0 and #timers == 1 and timers[1].delay == 0.3 and AH.Scanning())
 ready = true
 runTimers()
 local q = sent[1]
-assert(q.maxLevel == 20 and q.sorts[1].sortOrder == 0 and q.itemClassFilters[1].classID == 4 and q.itemClassFilters[1].subClassID == 3 and q.itemClassFilters[1].inventoryType == 1)
+assert(q.minLevel == 12 and q.maxLevel == 20 and q.sorts[1].sortOrder == 0 and q.itemClassFilters[1].classID == 4 and q.itemClassFilters[1].subClassID == 3 and q.itemClassFilters[1].inventoryType == 1)
 assert(progress[1] == "1/14 Head")
 
 -- Partial results ask for another page; the full set moves on to the next group.
@@ -90,7 +97,8 @@ W.fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 runTimers()
 assert(not cache[102] and #sent == 4, "late results ignored")
 
--- A complete scan: every group answered; what it did not see is dropped, the scan time saved.
+-- A complete scan: every group answered; what it did not see within its query (class, subclass, slot, level range) is
+-- dropped, the rest kept; the scan time saved.
 now = now + 30
 AH.Scan()
 for i = 1, 14 do
@@ -98,14 +106,33 @@ for i = 1, 14 do
 	W.fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 end
 assert(scanned[2] == true and not AH.Scanning() and #sent == 4 + 14)
-assert(cache[100].price == 30 and not cache[101] and AH.LastScan() == now and W.ns.db.ah.Realm.items == cache)
+assert(cache[100].price == 30 and not cache[101] and AH.LastScan() == now and W.ns.db.ah["Realm-Alliance"].items == cache)
+assert(cache[103] and cache[104] and cache[105], "outside the queries: kept")
 runTimers()
 assert(#sent == 18, "old timers stay quiet")
+
+-- Page cap: a group still partial after 5 pages keeps its cached ids. The query spans prefs.behind below to prefs.ahead
+-- above the player's level, from 1.
+W.ns.db.prefs.behind, W.ns.db.prefs.ahead = 30, 2
+cache[101] = { price = 60, seen = now }
+local first, answers = #sent + 1, 0
+AH.Scan()
+assert(sent[first].minLevel == 1 and sent[first].maxLevel == 22)
+results = {}
+while AH.Scanning() and answers < 50 do
+	full = not progress[#progress]:find(" Chest$")
+	answers = answers + 1
+	W.fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+end
+assert(answers == 13 + 5 and scanned[#scanned] == true and cache[101], "capped Chest group not pruned")
+full = true
+W.ns.db.prefs.behind, W.ns.db.prefs.ahead = 8, 0
+runTimers()
 
 -- The AH closing stops a scan.
 AH.Scan()
 W.fire("AUCTION_HOUSE_CLOSED")
-assert(scanned[3] == false and not AH.Scanning())
+assert(scanned[#scanned] == false and not AH.Scanning())
 
 -- Rows: only AH and bag rows, the best 5 per slot (Suggest order), cheapest first, bags at 0; ring pair deduped;
 -- slots outside the groups (shirt) dropped.
@@ -189,5 +216,15 @@ assert(PadSort(none, "gain").desc == true, "empty: gain starts descending")
 assert(PadSort(s, "price").desc == true and PadSort(PadSort(s, "price"), "price").desc == false, "same column flips")
 local g = PadSort({ column = "gain", desc = false }, "name")
 assert(g.column == "name" and g.desc == false, "another column resets to ascending")
+
+-- Factions: a Horde character on the same realm gets its own cache and scan time; the Alliance one stays.
+local alliance, allianceAt, unitFaction = W.ns.db.ah["Realm-Alliance"], AH.LastScan(), UnitFactionGroup
+UnitFactionGroup = function() return "Horde" end
+W.ns.Fire("EG_READY")
+assert(next(W.ns.AHCache) == nil and AH.LastScan() == nil and W.ns.db.ah["Realm-Horde"].items == W.ns.AHCache)
+assert(W.ns.db.ah["Realm-Alliance"] == alliance and alliance.at == allianceAt)
+UnitFactionGroup = unitFaction
+W.ns.Fire("EG_READY")
+assert(AH.LastScan() == allianceAt and W.ns.AHCache[100], "back on the Alliance key")
 
 io.stdout:write("ah_spec: all checks passed\n")

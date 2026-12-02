@@ -310,5 +310,33 @@ assert(cover.attrs.type1 == nil, "window open: no secure action")
 W.fire("PLAYER_REGEN_DISABLED")
 assert(not welcome.shown and not cover.shown, "combat hides both before the lockdown")
 
+---------------------------------------------------------------------------------------------------------------------
+-- Gamepad UI on: controller hints; on the page steps the callout lets the presses it does not take (R1 on the last tab)
+-- through to the tab layer under it, and B still closes the tour.
+
+W = new({ version = 2, guide = { done = true } }, "1.0.0")
+CharacterFrame, CharacterMicroButton = mock(), mock()
+CharacterFrame:Hide()
+page = mock()
+page:Hide()
+anchors = { page = page, tab = mock(), list = mock(page), detail = mock(page), chip = mock(page), track = mock(page), zone = mock(page), cog = mock(page) }
+W.ns.CharPage = { Anchors = function() return anchors end }
+local pushed
+W.ns.Pad = { On = function() return true end, Push = function(layer) pushed = layer end }
+W.slash("tour")
+box = W.box()
+assert(W.said("open the Character window to start the tour") and not W.said("press C"), "controller hint")
+assert(box.text.text == Guide.STEPS[1].padText and pushed.through, "step 0: controller text, presses pass through")
+CharacterFrame:Show()
+W.poll()
+assert(box.text.text == Guide.STEPS[2].padText and pushed.through and pushed.keys.PADRSHOULDER == nil, "tab step: R1 left to the tab layer")
+page:Show()
+W.poll()
+assert(box.text.text == Guide.STEPS[3].text and not pushed.through, "page steps: the callout keeps its presses")
+CharacterFrame:Hide()
+page:Hide()
+W.ns.Guide.Start()
+assert(pushed.through and pushed.keys.PAD2() == true and not box.shown, "B closes the tour on a page step")
+
 for _, name in ipairs(SAVED) do _G[name] = saved[name] end
 io.stdout:write("guide_spec: all checks passed\n")

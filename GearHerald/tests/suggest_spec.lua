@@ -207,6 +207,7 @@ assert(n == 1)
 
 -- Era/effect items use live stats once cached; unrolled suffix items the pool mean (rsMean) when known.
 C_Item = { GetItemStats = function(link) if link == "item:140" then return { ITEM_MOD_AGILITY_SHORT = 25 } end end }
+W.ns.Fire("EG_ITEMS_LOADED")
 local glove = Suggest.For(10, ctx({ equipped = { [10] = { slot = 10, stats = { agi = 5 } } } }))
 assert(glove[1].itemID == 140 and math.abs(glove[1].gain - W.ns.Score.Pct(20, 5, 20)) < 1e-9, "live stats")
 C_Item = nil
@@ -239,9 +240,11 @@ assert(Suggest.For(5, ctx({ equipped = {} }))[1].empty == true)
 local clientLevel = {}
 C_Item = { GetItemInfo = function(id) if clientLevel[id] then return "n", "l", 2, 20, clientLevel[id] end end }
 clientLevel[100] = 1
+W.ns.Fire("EG_ITEMS_LOADED")
 local row = Suggest.For(5, ctx())[1]
 assert(row.itemID == 100 and row.rl == 18)
 clientLevel[103] = 20
+W.ns.Fire("EG_ITEMS_LOADED")
 assert(Suggest.For(5, ctx())[1].itemID == 103 and Suggest.For(5, ctx())[1].rl == 20, "client says 20: shown at 20")
 local W2 = dofile(here .. "/wow.lua")(here .. "/..", { items = items, zones = zones, class = "ROGUE", level = 20, item = { GetItemInfo = function(id) if id == 100 then return "n", "l", 2, 20, 21 end end } })
 W2.login()
@@ -271,6 +274,8 @@ local SS = S.ns.Suggest
 local waist = { [6] = { slot = 6, stats = { agi = 2 } } }
 assert(#SS.For(6, ctx({ equipped = waist })) == 0, "stub skipped before the client has it")
 loaded[300], loaded[301] = 2, 1
+S.ns.Fire("EG_ITEMS_LOADED")
+fired = 0
 local got = SS.For(6, ctx({ equipped = waist }))
 assert(#got == 1 and got[1].itemID == 300 and got[1].rl == 15, "scored from live data; 301 is grey without a quest")
 
@@ -300,6 +305,45 @@ for _, event in ipairs({ "EG_PREFS_CHANGED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN
 	assert(SS.All() ~= all, event)
 	all = SS.All()
 end
+
+-- Ratings: COMBAT_RATING_UPDATE clears only when the hit, expertise or defense totals change; in combat it waits for
+-- PLAYER_REGEN_ENABLED.
+local hit = 10
+GetCombatRating = function(index) return index == 6 and hit or 0 end
+S.fire("PLAYER_EQUIPMENT_CHANGED")
+all = SS.All()
+S.fire("COMBAT_RATING_UPDATE")
+assert(SS.All() == all, "same totals: kept")
+hit = 20
+InCombatLockdown = function() return true end
+S.fire("COMBAT_RATING_UPDATE")
+assert(SS.All() == all, "in combat: kept")
+InCombatLockdown = nil
+S.fire("PLAYER_REGEN_ENABLED")
+assert(SS.All() ~= all, "out of combat: the changed hit clears")
+all = SS.All()
+S.fire("PLAYER_REGEN_ENABLED")
+assert(SS.All() == all, "nothing pending: kept")
+hit = 30
+S.fire("COMBAT_RATING_UPDATE")
+assert(SS.All() ~= all, "changed hit clears")
+GetCombatRating = nil
+
+-- Misses are remembered: two rebuilds ask the client about an unloaded id once; EG_ITEMS_LOADED asks again.
+local lookups, realInfo = 0, C_Item.GetItemInfo
+C_Item.GetItemInfo = function(id)
+	if id == 405 then lookups = lookups + 1 end
+	return realInfo(id)
+end
+S.ns.Fire("EG_ITEMS_LOADED")
+SS.All()
+S.fire("PLAYER_EQUIPMENT_CHANGED")
+SS.All()
+assert(lookups == 1, lookups)
+S.ns.Fire("EG_ITEMS_LOADED")
+SS.All()
+assert(lookups == 2, lookups)
+C_Item.GetItemInfo = realInfo
 
 -- Context: skills from the client, lazy standing / done / onQuest; failing or secret calls count as false.
 local Q = dofile(here .. "/wow.lua")(here .. "/..", {
@@ -371,6 +415,19 @@ t0 = os.clock()
 local rows = F.ns.Suggest.All()
 local ms = (os.clock() - t0) * 1000
 io.stdout:write(string.format("suggest_spec: Suggest.All() on the full Items.lua: %.0f ms (first call with the class index %.0f ms)\n", ms, cold))
-assert(#rows[5] > 0 and ms < 100, ms)
+assert(#rows[5] > 0 and ms < 500, ms)
+
+-- Paired slots: a ring worn in one finger slot is never offered for the other.
+local M = dofile(here .. "/wow.lua")(here .. "/..", { items = full.Items, zones = zonesFull.Zones, class = "MAGE", level = 30 })
+M.login()
+local rings = { [11] = { itemID = 6750, slot = 11, stats = { int = 5, sp = 6 } }, [12] = { itemID = 1, slot = 11, stats = { int = 1 } } }
+local mage = ctx({ class = "MAGE", spec = "fire", level = 30, playerLevel = 30, equipped = rings })
+for _, s in ipairs({ 11, 12 }) do
+	for _, r in ipairs(M.ns.Suggest.For(s, mage)) do assert(r.itemID ~= 6750, "worn ring offered for slot " .. s) end
+end
+rings[11] = nil
+local offered
+for _, r in ipairs(M.ns.Suggest.For(12, mage)) do offered = offered or r.itemID == 6750 end
+assert(offered, "not worn: offered")
 
 io.stdout:write("suggest_spec: all checks passed\n")

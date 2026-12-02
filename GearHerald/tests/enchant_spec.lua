@@ -15,6 +15,7 @@ ns.Enchants = {
 	[2585] = { stats = { ap = 28, agi = 40 }, ways = { { n = "Warrior Only", slots = { 5 }, cls = 4, item = 19784, rl = 1, allow = 1, src = { { t = "world" } } } } },
 	[255] = { stats = { agi = 3 }, ways = { { n = "Enchant Shield - Lesser Spirit", slots = { 17 }, cls = 4, inv = 2 ^ 14, skill = 100, spell = 13485 } } },
 	[805] = { wdmg = 4, ways = { { n = "Enchant Weapon - Greater Striking", slots = { 16, 17 }, cls = 2, sub = 189939, skill = 100, spell = 13943 } } },
+	[3001] = { stats = { hit = 10 }, ways = { { n = "Enchant Gloves - Test Hit", slots = { 10 }, cls = 4, sub = 31, skill = 100, spell = 3001 } } },
 	[1900] = { proc = 20007, ways = { { n = "Enchant Weapon - Crusader", slots = { 16, 17 }, cls = 2, sub = 189939, skill = 100, spell = 20034 } } },
 }
 assert(loadfile(here .. "/../Enchant.lua"))("GearHerald", ns)
@@ -66,12 +67,35 @@ assert(b and b.id == 1887 and b.current == 247 and math.abs(b.gain - (b.value - 
 assert(best(9, 60, with(BRACER, "item:1:9999")) == nil, "unknown current enchant")
 assert(best(16, 60, with(sword, "item:5:1900")) == nil, "Crusader: not valued, not replaced")
 
--- Nothing worn: nil; the answer is cached until an event clears it.
+-- Capped stats count on top of the real totals: the worn gloves' own hit stays. At the cap a +10 hit enchant is worth nothing.
+local gloves = with({ itemID = 6, slot = 10, cls = 4, sub = 2, stats = { hit = 20 } }, "item:6:0")
+local function hands(totals)
+	ns.Fire("EG_PREFS_CHANGED")
+	local s = Score.Build({ class = "ROGUE", spec = "combat", level = 23, equipped = { [10] = gloves }, totals = totals })
+	return Enchant.Best(10, { class = "ROGUE", playerLevel = 23 }, s), s
+end
+local _, s23 = hands({})
+b = hands({ hit = s23.caps.hit[1][1] })
+assert(b and b.id == 15, "at the cap: the armor kit, not the hit enchant")
+b = hands({ hit = s23.caps.hit[1][1] - 20 })
+assert(b and b.id == 3001 and b.value > 0, "under the cap: the hit counts")
+
+-- Nothing worn: nil. Only the default call (the player's own ctx and state) is cached, until an event clears it.
 assert(best(9, 60, nil) == nil)
-local first = best(9, 23, with(BRACER, "item:1:0"))
-local st60 = Score.Build({ class = "ROGUE", spec = "combat", level = 60, equipped = { [9] = with(BRACER, "item:1:0") }, totals = {} })
-assert(Enchant.Best(9, { class = "ROGUE", playerLevel = 60 }, st60) == first, "cached")
+C_Item = {
+	GetItemInfoInstant = function() return 1, "Armor", "Leather", "INVTYPE_WRIST", 0, 4, 2 end,
+	GetItemStats = function() return { ITEM_MOD_AGILITY_SHORT = 2 } end,
+	GetItemInfo = function() return "name", "item:1:0", 2, 20, 18 end,
+}
+function GetInventoryItemLink(_, slot) return slot == 9 and "item:1:0" or nil end
 ns.Fire("PLAYER_EQUIPMENT_CHANGED")
-assert(Enchant.Best(9, { class = "ROGUE", playerLevel = 60 }, st60).id == 1887, "cleared on gear change")
+local mine = Enchant.Best(9)
+assert(mine and mine.id == 247 and Enchant.Best(9) == mine, "cached")
+local st60 = Score.Build({ class = "ROGUE", spec = "combat", level = 60, equipped = { [9] = with(BRACER, "item:1:0") }, totals = {} })
+assert(Enchant.Best(9, { class = "ROGUE", playerLevel = 60 }, st60).id == 1887, "another state is never answered from the cache")
+assert(Enchant.Best(9) == mine)
+ns.Fire("PLAYER_EQUIPMENT_CHANGED")
+assert(Enchant.Best(9) ~= mine and Enchant.Best(9).id == 247, "cleared on gear change")
+C_Item, GetInventoryItemLink = nil, nil
 
 io.stdout:write("enchant_spec: all checks passed\n")

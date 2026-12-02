@@ -5,7 +5,7 @@
 -- secure button of ours over it that clicks CharacterMicroButton (on UIParent, not anchored, so the card stays unprotected).
 --
 --   Guide.STEPS                   in order: { key, anchor = CharPage.Anchors() key or "micro", point = "below"|"right"|"left"|
---                                 "rightBottom", width? (the box's, default 226), text,
+--                                 "rightBottom", width? (the box's, default 226), text, padText? (text with the Gamepad UI on),
 --                                 advance = "page" (moves on when the page shows) | "next" | "done" }.
 --   Guide.ShouldAuto(db, combat, loading)   pure: true when the welcome may show on its own.
 --   Guide.NextIndex(i, n, dir)    pure: i + dir (dir = 1 or -1), clamped to 1..n.
@@ -45,12 +45,16 @@ local L = {
 	HINT = "type /gh tour any time to see the tour.",
 	PRESS_C = "press C to start the tour.",
 	NO_PAGE = "the tour needs the Character window, press C.",
+	PRESS_C_PAD = "open the Character window to start the tour.",
+	NO_PAGE_PAD = "the tour needs the Character window, open it.",
 }
 
 local Guide = { L = L }
 ns.Guide = Guide
 
 local NONE = {}
+
+local function padOn() return ns.Pad ~= nil and ns.Pad.On() end
 
 local function finished() return (ns.db.guide or NONE).done == true end
 
@@ -62,8 +66,8 @@ local function safe(fn)
 end
 
 Guide.STEPS = {
-	{ key = "micro", anchor = "micro", point = "below", advance = "page", text = "Press C or click here to open your character window." },
-	{ key = "tab", anchor = "tab", point = "right", advance = "page", text = "Your upgrades live here. Click the Gear Herald tab." },
+	{ key = "micro", anchor = "micro", point = "below", advance = "page", text = "Press C or click here to open your character window.", padText = "Open your character window." },
+	{ key = "tab", anchor = "tab", point = "right", advance = "page", text = "Your upgrades live here. Click the Gear Herald tab.", padText = "Your upgrades live here. Press R1 on the last tab to open Gear Herald." },
 	{ key = "chip", anchor = "chip", point = "below", advance = "next", text = "Upgrades are scored for this spec. Auto follows your talents; click to pick another." },
 	{ key = "list", anchor = "list", point = "rightBottom", width = 200, advance = "next", text = "Each slot lists its best upgrades: the gain over what you wear, and how hard each is to get. Click one to see why it is better." },
 	{ key = "detail", anchor = "detail", point = "left", advance = "next", text = "Why it is better, and every way to get it. Get Item tracks it, with steps and map waypoints; the eye hides an item you don't want." },
@@ -240,7 +244,7 @@ local function fill(step)
 	local w = step.width or WIDTH
 	box:SetWidth(w)
 	box.text:SetWidth(w - WIDTH + TEXT_WIDTH)
-	box.text:SetText(step.text)
+	box.text:SetText(padOn() and step.padText or step.text)
 	local counted = index >= FIRST_COUNTED
 	box.count:SetShown(counted)
 	box.count:SetText(L.COUNT:format(index - 1, #STEPS - 1))
@@ -273,7 +277,9 @@ render = function()
 	fill(step)
 	place(step, frame)
 	box:Show()
-	-- Push, not Refresh: the page layer pushed when the page opened mid-tour would otherwise sit on top.
+	-- Push, not Refresh: the page layer pushed when the page opened mid-tour would otherwise sit on top. On a page step
+	-- the presses the callout does not take (R1 on the last tab) reach the tab layer under it.
+	calloutLayer.through = step.advance == "page"
 	if ns.Pad then ns.Pad.Push(calloutLayer) end
 end
 
@@ -290,10 +296,11 @@ function Guide.Start()
 	if not driver then driver = CreateFrame("Frame") end
 
 	local anchors = pageAnchors()
+	local pad = padOn()
 	if not anchors then
-		ns.log(L.NO_PAGE)
+		ns.log(pad and L.NO_PAGE_PAD or L.NO_PAGE)
 	elseif not (CharacterFrame and CharacterFrame:IsShown()) then
-		ns.log(L.PRESS_C)
+		ns.log(pad and L.PRESS_C_PAD or L.PRESS_C)
 	end
 	index, shownIndex, shownFrame, wait = 1, nil, nil, TICK
 	driver:SetScript("OnUpdate", onUpdate)

@@ -192,22 +192,29 @@ local function reqLevel(link)
 	return item and item.rl
 end
 
+-- Built once, not per tooltip refresh; cleared when anything it holds changes. now is set per tooltip.
+local cached
+local function clear() cached = nil end
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "EG_PREFS_CHANGED", "EG_ITEMS_LOADED" }) do ns.On(event, clear) end
+
 local function environment()
+	if cached then return cached end
+
 	local level, _, class = UnitLevel("player"), UnitClass("player")
 	if ns.Secret(level) or ns.Secret(class) then return nil end
 
 	local weights = ns.Weights[class]
 	local spec = weights and weights[ns.Spec.Current()]
 	local Score = ns.Score
-	return {
+	cached = {
 		verdict = Score.ForLink, top = top, wornLink = wornLink, reqLevel = reqLevel, level = level,
-		behind = ns.db.prefs.behind or 8, ahead = ns.db.prefs.ahead, specLabel = spec and spec.label, now = time(), coins = GetMoneyString,
+		behind = ns.db.prefs.behind or 8, ahead = ns.db.prefs.ahead, specLabel = spec and spec.label, coins = GetMoneyString,
 		offer = function(link)
 			local id = tonumber(link:match("item:(%d+)"))
 			return id and (ns.AHCache or NONE)[id]
 		end,
 		fxText = ns.CharDetail and ns.CharDetail.FxAmount,
-		enchant = ns.Enchant and ns.Enchant.Best, npcs = ns.Npcs, quests = ns.Quests, objects = ns.Objects,
+		enchant = function(slot) return ns.Enchant and ns.Enchant.Best(slot) end, npcs = ns.Npcs, quests = ns.Quests, objects = ns.Objects,
 		knows = function(spell)
 			local ok, known = pcall(IsPlayerSpell, spell)
 			return ok and not ns.Secret(known) and known == true
@@ -215,7 +222,7 @@ local function environment()
 		fx = function(link, slot)
 			if not Score.Fx then return nil end
 
-			local item, st = Score.FromLink(link), Score.State()
+			local item, st = Score.FromLink(link), Score.Current()
 			if not (item and st) then return nil end
 
 			local _, rows = Score.Fx(item, st, slot)
@@ -229,9 +236,11 @@ local function environment()
 			return invType and Score.SlotsFor(invType, class), equipLoc
 		end,
 	}
+	return cached
 end
 
 local function onItem(tooltip, data)
+	if InCombatLockdown() then return end
 	if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
 	if not ns.db or ns.db.prefs.tooltip == false or ns.tipSkip == true then return end
 	if type(data) ~= "table" or ns.Secret(data) then return end
@@ -247,6 +256,7 @@ local function onItem(tooltip, data)
 
 	local env = environment()
 	if not env then return end
+	env.now = time()
 
 	local dr, dg, db = rgb("DISABLED_FONT_COLOR")
 	for _, line in ipairs(Tooltip.Lines(link, env)) do

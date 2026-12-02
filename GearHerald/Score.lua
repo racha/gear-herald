@@ -2,11 +2,13 @@
 -- and the cached per-link verdict for tooltips and bag arrows.
 --   Score.Resolve(spec, level, solo, stats?, mult?, fitted?)  the flat weight table in use: stats (default spec.max; a
 --                         profile's bracket from ns.StatWeights.Get); below 60 the doc's leveling modifiers (ns.LevelMods)
---                         and the wand weight by level, unless fitted (a fitted bracket already is the weights in use);
+--                         and the wand weight by level; a fitted bracket (already the weights in use) gets only the doc's
+--                         sta, hp5 and armor floors;
 --                         ns.SoloMods in solo mode; then each weight × mult[stat] (custom profile).
 --   Score.WeightsFor(class, specKey, level, solo, weights?)  w, profile: Resolve with the profile and multipliers of the
 --                         weights store (ns.Char().weights shape; default the player's); cleared on EG_WEIGHTS_CHANGED.
---   Score.Caps(spec, level, dw, totals?)  caps = { [stat] = { {upTo rating, factor}, ... } } and the player's totals
+--   Score.Caps(spec, level, dw, totals?)  caps = { [stat] = { {upTo rating, factor}, ... } } (the dual-wield hit segment
+--                         counts only for a non-ranged spec whose scored set holds an off-hand weapon) and the player's totals
 --                         { [stat] = rating } (live GetCombatRating plus talent hit, else totals or 0); rates are ns.Ratings.
 --   Score.Build(o)        st for o = { class, level, spec (key), solo, weights?, equipped?, totals?, skills? }: { class, level,
 --                         spec, specKey, school, w, profile, bestSuffix, caps, totals, dw, solo (leveling only), worn, sets = { [setID] =
@@ -52,9 +54,12 @@
 --                         Judge at Score.State(fromLevel), the level it is worn at, as Suggest.For scores it; an item not
 --                         worn, carried, banked or on the AH whose ns.Items sources are all out of reach (Effort.Best
 --                         with the player's source kinds, no zone or effort limit) is no upgrade, reason "source";
---                         cached, cleared on gear, spec, level, bag, rating, prefs and weights changes.
+--                         cached, cleared on gear, spec, level, bag, rating, prefs, weights changes and loaded items; a
+--                         verdict on an item the client has not loaded is not cached. Score.Current()  the State ForLink
+--                         scores with, built once per cache generation.
 --   Score.LinkStats(link, cls), Score.FromLink(link), Score.Equipped()  live item readers (C_Item.GetItemStats; a
---                         rolled random suffix comes back with its real stats; weapon DPS and speed from the tooltip).
+--                         rolled random suffix comes back with its real stats, a link without one scores the data's rsMean;
+--                         weapon DPS and speed from the tooltip). FromLink's second value: the client has loaded the item.
 local _, ns = ...
 local Score = {}
 ns.Score = Score
@@ -89,20 +94,25 @@ function Score.Resolve(spec, level, solo, stats, mult, fitted)
 	for k, v in pairs(stats) do w[k] = v end
 	local caster, healer = role == "caster", role == "healer"
 	if (caster or healer) and not fitted then w.wand = wandLow and ns.WAND.low or ns.WAND.high end
-	if leveling and not fitted then
+	if leveling then
 		local mods, tank = ns.LevelMods, spec.tank
-		for k, m in pairs(mods.mult) do if w[k] then w[k] = w[k] * m end end
-		if role == "melee" or role == "ranged" or tank then
-			for k, m in pairs(mods.physical) do if w[k] then w[k] = w[k] * m end end
+		local hp5 = tank and mods.tankHp5 or mods.hp5
+		if not fitted then
+			for k, m in pairs(mods.mult) do if w[k] then w[k] = w[k] * m end end
+			if role == "melee" or role == "ranged" or tank then
+				for k, m in pairs(mods.physical) do if w[k] then w[k] = w[k] * m end end
+			end
+			w.hp5 = hp5
+			if caster then
+				w.int = math.max(w.int or 0, mods.casterInt)
+				w.spi = math.max(w.spi or 0, spec.wlock and mods.warlockSpi or mods.casterSpi)
+			end
+			if healer then for k, v in pairs(mods.healer) do w[k] = v end end
 		end
+		-- Survival floors hold for fitted brackets too: the fit drops armor or sta in some (shadow upTo 14, prot 20-24).
 		w.sta = math.max(w.sta or 0, mods.sta)
-		w.hp5 = tank and mods.tankHp5 or mods.hp5
+		w.hp5 = math.max(w.hp5 or 0, hp5)
 		w.armor = math.max(w.armor or 0, tank and mods.tankArmor or mods.armor)
-		if caster then
-			w.int = math.max(w.int or 0, mods.casterInt)
-			w.spi = math.max(w.spi or 0, spec.wlock and mods.warlockSpi or mods.casterSpi)
-		end
-		if healer then for k, v in pairs(mods.healer) do w[k] = v end end
 	end
 	if solo then
 		local mods = ns.SoloMods
@@ -169,10 +179,11 @@ function Score.Caps(spec, level, dw, totals)
 	return caps, totals or have
 end
 
--- The weighted share of x rating added on top of from, across the cap segments; nothing past the last one.
-local function capped(x, from, segments)
+-- The weighted share of x rating added on top of from, across the first n cap segments; nothing past the last one.
+local function capped(x, from, segments, n)
 	local sum, lo = 0, 0
-	for _, seg in ipairs(segments) do
+	for i = 1, n do
+		local seg = segments[i]
 		local a, b = math.max(from, lo), math.min(from + x, seg[1])
 		if b > a then sum = sum + (b - a) * seg[2] end
 		lo = seg[1]
@@ -184,6 +195,15 @@ end
 -- Value
 
 local RANGED_SLOT, OFF_HAND = 18, 17
+
+-- Cap segments in use: the dual-wield hit segment only while the scored set holds an off-hand weapon, never for a
+-- ranged spec. An enchant (no invType) rides the worn off hand.
+local function segmentCount(key, segments, item, slot, st)
+	if key ~= "hit" or not segments[2] then return #segments end
+	if st.spec.role == "ranged" or slot == 16 and item.slot == TWO_HAND then return 1 end
+	local off = slot == OFF_HAND and item.slot and item or (st.worn or NONE)[OFF_HAND]
+	return off and off.cls == WEAPON and #segments or 1
+end
 
 -- Damage-only spell power: a spell power point for damage specs; healers count only their largest school share of it.
 local function spellDamage(st)
@@ -243,7 +263,7 @@ local function parts(item, st, slot)
 		local weight = weightOf(key, st)
 		if weight then
 			local segments, counted = caps[key], x
-			if segments then counted = capped(x, math.max(0, (totals[key] or 0) - (ownStats[key] or 0)), segments) end
+			if segments then counted = capped(x, math.max(0, (totals[key] or 0) - (ownStats[key] or 0)), segments, segmentCount(key, segments, item, slot, st)) end
 			out[key] = { amount = x, weight = weight, value = counted * weight }
 		end
 	end
@@ -397,7 +417,7 @@ local function statEP(key, avg, item, st, slot)
 	if not segments then return avg * weight end
 	local own = ((st.worn or NONE)[slot] or NONE).stats or NONE
 	local from = math.max(0, ((st.totals or NONE)[key] or 0) - (own[key] or 0)) + ((item.stats or NONE)[key] or 0)
-	return capped(avg, from, segments) * weight
+	return capped(avg, from, segments, segmentCount(key, segments, item, slot, st)) * weight
 end
 
 local function condShare(cond, st)
@@ -572,7 +592,10 @@ local SLOTS = {
 	[TWO_HAND] = { 16 }, [21] = { 16 }, [22] = { 17 }, [14] = { 17 }, [23] = { 17 }, [15] = { 18 }, [25] = { 18 },
 	[26] = { 18 }, [28] = { 18 }, [19] = { 19 },
 }
-local DUAL_WIELD, BOTH_HANDS = { WARRIOR = true, ROGUE = true, HUNTER = true }, { 16, 17 }
+-- The level each class trains Dual Wield (spell 674): Forever's SkillLineAbility teaches it to warriors, hunters and
+-- rogues (ClassMask 13, trainer); the levels are Classic Era's.
+local DUAL_WIELD, BOTH_HANDS = { WARRIOR = 20, ROGUE = 10, HUNTER = 20 }, { 16, 17 }
+local OFF_WEAPON = 22
 
 function Score.SlotsFor(invType, class)
 	if invType == ONE_HAND and DUAL_WIELD[class] then return BOTH_HANDS end
@@ -684,7 +707,7 @@ function Score.Build(o)
 	if not spec then return nil end
 
 	local level, school = o.level, (ns.SchoolShare or NONE)[o.class] or NONE
-	local st = { class = o.class, level = level, spec = spec, specKey = o.spec, school = school[o.spec], dw = spec.dw and level >= 20, solo = o.solo and level < 60 or nil }
+	local st = { class = o.class, level = level, spec = spec, specKey = o.spec, school = school[o.spec], dw = spec.dw and level >= (DUAL_WIELD[o.class] or math.huge), solo = o.solo and level < 60 or nil }
 	st.w, st.profile = Score.WeightsFor(o.class, o.spec, level, o.solo, o.weights)
 	local ps = (ns.WeightProfiles or NONE)[st.profile] or NONE
 	st.bestSuffix = ps[o.class] and ps[o.class][o.spec] and ps[o.class][o.spec].suffix == "best" or nil
@@ -711,7 +734,7 @@ end
 local function bestSlot(item, st, slots)
 	local best, target, empty
 	for _, slot in ipairs(slots) do
-		local dwBlocked = slot == 17 and item.slot == ONE_HAND and not st.dw
+		local dwBlocked = slot == 17 and (item.slot == ONE_HAND or item.slot == OFF_WEAPON) and not st.dw
 		if not dwBlocked and Score.Fits(item.slot, slot, st.spec) then
 			local base = Score.Base(item.slot, slot, st)
 			local gain = Score.Pct(Score.Value(item, st, slot) - base, base, st.level)
@@ -761,7 +784,12 @@ local LINK_CAP = 300
 local verdicts, count, state, later, bagBest, owned = {}, 0, nil, {}, nil, nil
 
 local function reset() verdicts, count, state, later, bagBest, owned = {}, 0, nil, {}, nil, nil end
-for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "COMBAT_RATING_UPDATE", "EG_PREFS_CHANGED", "EG_WEIGHTS_CHANGED", "SKILL_LINES_CHANGED" }) do ns.On(event, reset) end
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "COMBAT_RATING_UPDATE", "EG_PREFS_CHANGED", "EG_WEIGHTS_CHANGED", "SKILL_LINES_CHANGED", "EG_ITEMS_LOADED" }) do ns.On(event, reset) end
+
+function Score.Current()
+	state = state or Score.State()
+	return state
+end
 
 -- The best gain any carried item offers per slot, once per cache generation.
 local function carriedBest(st)
@@ -801,8 +829,8 @@ function Score.ForLink(link)
 	if type(link) ~= "string" or ns.Secret(link) then return nil end
 	if verdicts[link] then return verdicts[link] end
 
-	state = state or Score.State()
-	local item = state and Score.FromLink(link)
+	local item, loaded
+	if Score.Current() then item, loaded = Score.FromLink(link) end
 	if not item then return nil end
 
 	local v = Score.Judge(item, state)
@@ -816,6 +844,8 @@ function Score.ForLink(link)
 	if v.upgrade and unreachable(item.itemID, state) then v.upgrade, v.reason = false, "source" end
 	-- An item the player hid is never the best upgrade.
 	v.best = v.canUse and v.upgrade == true and v.gain >= (carriedBest(state)[v.slot] or 0) and not (ns.Suggest and ns.Suggest.Ignored()[item.itemID])
+	-- Not loaded yet: judged on partial data, asked again once EG_ITEMS_LOADED has it.
+	if not loaded then return v end
 	if count >= LINK_CAP then reset() end
 	verdicts[link], count = v, count + 1
 	return v
@@ -905,7 +935,9 @@ local INVTYPE = {
 }
 Score.INVTYPE = INVTYPE
 
--- An item link as an ns.Items-shaped entry with live stats; nil when the item isn't equippable or not cached.
+-- An item link as an ns.Items-shaped entry with live stats, and whether the client has loaded it (an item level or
+-- required level); nil when the item isn't equippable or not cached. A link without a random suffix (field 8 absent
+-- or 0) of a random-suffix row scores like Suggest: the pool mean (rsMean), not the bare base stats the client reads.
 function Score.FromLink(link)
 	local ok, itemID, _, _, equipLoc, _, cls, sub = pcall(C_Item.GetItemInfoInstant, link)
 	if not ok or not itemID or ns.Secret(itemID) then return nil end
@@ -913,8 +945,10 @@ function Score.FromLink(link)
 	local invType, known = INVTYPE[equipLoc], ns.Items and ns.Items[itemID]
 	if not invType then return nil end
 
+	local suffix = tonumber(link:match("item:%-?%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)"))
+	local unrolled = known and known.rsMean and (suffix or 0) == 0
 	local stats, dps, spd = Score.LinkStats(link, cls)
-	if not stats and known then stats = known.stats end
+	if unrolled then stats = known.rsMean elseif not stats and known then stats = known.stats end
 	if not stats then return nil end
 	dps, spd = dps or known and known.dps, spd or known and known.spd
 
@@ -924,7 +958,8 @@ function Score.FromLink(link)
 	req, il = tonumber(req), tonumber(il)
 	local rl = (req and req > 1 and req) or (known and Score.ReqLevel(known)) or ((req or il) and Score.ReqLevel({ rl = req, il = il })) or nil
 	if not (req or il) and ns.Suggest then ns.Suggest.Load(itemID) end
-	return { itemID = itemID, link = link, slot = invType, cls = cls, sub = sub, rl = rl, allow = known and known.allow, spd = spd, fx = known and known.fx, stats = stats, dps = dps }
+	local rs, rsMean = unrolled and known.rs or nil, unrolled and known.rsMean or nil
+	return { itemID = itemID, link = link, slot = invType, cls = cls, sub = sub, rl = rl, allow = known and known.allow, spd = spd, fx = known and known.fx, rs = rs, rsMean = rsMean, stats = stats, dps = dps }, (req or il) and true or false
 end
 
 function Score.Equipped()

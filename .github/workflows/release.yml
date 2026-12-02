@@ -13,11 +13,33 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  # The same checks as tests.yml: no release from a red tag.
+  tests:
     runs-on: ubuntu-latest
-    env:
-      CF_API_KEY: ${{ secrets.CF_API_KEY }}
-      GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: leafo/gh-actions-lua@v13
+        with:
+          luaVersion: "5.1.5"
+
+      - name: Syntax
+        run: find GearHerald -name '*.lua' -exec luac -p {} +
+
+      # Specs that need tools/ or downloaded tables skip themselves when those are absent.
+      - name: Specs
+        run: |
+          status=0
+          for spec in GearHerald/tests/*_spec.lua; do
+            echo "::group::$spec"
+            lua "$spec" || { echo "::error file=$spec::spec failed"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
+
+  release:
+    needs: tests
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,5 +53,8 @@ jobs:
 
       # To force a game version, set the repository variable CF_GAME_VERSION, e.g. 1.60.1.
       - uses: BigWigsMods/packager@v2.7.0
+        env:
+          CF_API_KEY: ${{ secrets.CF_API_KEY }}
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: -n "{package-name}-{project-version}" ${{ vars.CF_GAME_VERSION && format('-g {0}', vars.CF_GAME_VERSION) || '' }}

@@ -20,12 +20,11 @@ jobs:
       - name: Syntax
         run: find GearHerald -name '*.lua' -exec luac -p {} +
 
-      # data_spec and news_spec check the data and News.lua against the generators, which stay in the private repo.
+      # Specs that need tools/ or downloaded tables skip themselves when those are absent.
       - name: Specs
         run: |
           status=0
           for spec in GearHerald/tests/*_spec.lua; do
-            case "$spec" in */data_spec.lua|*/news_spec.lua) continue ;; esac
             echo "::group::$spec"
             lua "$spec" || { echo "::error file=$spec::spec failed"; status=1; }
             echo "::endgroup::"

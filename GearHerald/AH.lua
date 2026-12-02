@@ -1,10 +1,11 @@
--- Gear Herald Auction House scan: one browse query per slot group up to the player's level, the cheapest price of every
--- item the data knows into ns.AHCache (Suggest's "ah" source), saved per realm. It only reads the AH; nothing here buys.
+-- Gear Herald Auction House scan: one browse query per slot group from prefs.behind below the player's level (at least 1)
+-- to prefs.ahead above it, the cheapest price of every item the data knows into ns.AHCache (Suggest's "ah" source), saved
+-- per realm and faction. It only reads the AH; nothing here buys.
 --   AH.Scan()              needs the AH open; a running scan restarts. Fires EG_AH_PROGRESS(n, total, slotName) as group
 --                          n of total is queried, then EG_AH_SCANNED(complete).
 --   AH.Cancel()            stops the scan; its late results are ignored. The AH closing cancels too (EG_AH_SCANNED(false)).
 --   AH.Scanning()          true while a scan runs.
---   AH.LastScan()          time() of the last finished scan on this realm, or nil.
+--   AH.LastScan()          time() of the last finished scan on this realm and faction, or nil.
 --   prefs.ahAuto           AUCTION_HOUSE_SHOW starts AH.Scan() once the AH frame shows, at most every AUTO_GAP (a
 --                          stopped scan counts). A browse search of the player's own stops any running scan.
 --   AH.Rows(ctx, suggest)  AH and bag upgrades for the UI: per slot the best 5 Suggest rows (suggest defaults to
@@ -15,7 +16,9 @@
 --   AH.Merge(results, found)  folds GetBrowseResults() rows into found and ns.AHCache, cheapest per itemID.
 --   AH.SLOTS               the slot groups, in scan order: { name, slots, kind, inv }.
 --   AH.PriceSort()         browse sort, cheapest first.
---   ns.db.ah[realm] = { at = time, items = ns.AHCache }   entries older than a day are dropped at login.
+--   ns.db.ah[realm .. "-" .. faction] = { at = time, items = ns.AHCache }   entries older than a day are dropped at login.
+--                          A finished scan drops the cached ids its queries covered (class, subclass, slot, level range)
+--                          but did not see; a group that failed, timed out or hit the page cap drops nothing.
 -- ponytail: random-suffix items list once per suffix under one itemID; we keep the cheapest and Suggest scores the base
 -- stats (or rsMean), with no per-auction link search. Upgrade path: SendSearchQuery(itemKey) and score each auction's link.
 local _, ns = ...
@@ -79,17 +82,20 @@ local function valid(id, e, now)
 end
 
 local function load(now)
-	local realm = GetRealmName()
-	if not realm or ns.Secret(realm) then return end
+	local realm, faction = GetRealmName(), UnitFactionGroup("player")
+	if ns.Secret(realm) or ns.Secret(faction) or not realm or not faction then return end
 
-	ns.db.ah = ns.db.ah or {}
-	local old = type(ns.db.ah[realm]) == "table" and ns.db.ah[realm] or NONE
+	local ah, key = ns.db.ah or {}, realm .. "-" .. faction
+	ns.db.ah = ah
+	-- Caches were per realm before; the first character to log in there takes the old one.
+	if ah[key] == nil and type(ah[realm]) == "table" then ah[key], ah[realm] = ah[realm], nil end
+	local old = type(ah[key]) == "table" and ah[key] or NONE
 	local items = {}
 	for id, e in pairs(type(old.items) == "table" and old.items or NONE) do
 		if valid(id, e, now) then items[id] = { price = e.price, seen = e.seen } end
 	end
 	saved = { at = type(old.at) == "number" and old.at or nil, items = items }
-	ns.db.ah[realm] = saved
+	ah[key] = saved
 	ns.AHCache = items
 end
 
@@ -117,12 +123,25 @@ local gen, open, scan = 0, false
 
 function AH.Scanning() return scan ~= nil end
 
+-- What the browse query asked for: AH required level, item class, subclass and inventory type.
+local function covers(query, item)
+	local rl = ns.Score.ReqLevel(item)
+	if rl < query.minLevel or rl > query.maxLevel then return false end
+
+	for _, f in ipairs(query.itemClassFilters) do
+		if item.cls == f.classID and (not f.subClassID or item.sub == f.subClassID) and (not f.inventoryType or item.slot == f.inventoryType) then return true end
+	end
+	return false
+end
+
 local function finish(complete)
-	local found, missed = scan.found, scan.missed
+	local found, missed, queries, items = scan.found, scan.missed, scan.queries, ns.Items or NONE
 	scan, gen = nil, gen + 1
-	-- A finished scan saw every listing, so anything it did not see is gone; a group that timed out saw nothing.
-	if complete and not missed then
-		for id in pairs(ns.AHCache) do if not found[id] then ns.AHCache[id] = nil end end
+	-- A group that answered in full saw every listing it asked for, so a covered id it did not see is gone.
+	for at, query in pairs(complete and queries or NONE) do
+		if not missed[at] then
+			for id in pairs(ns.AHCache) do if not found[id] and covers(query, items[id] or NONE) then ns.AHCache[id] = nil end end
+		end
 	end
 	if complete and saved then saved.at = time() end
 	ns.debug("ah: scan %s", complete and "done" or "stopped")
@@ -148,13 +167,16 @@ send = function(g)
 	local entry = AH.SLOTS[scan.at]
 	local ok, err
 	if scan.pages == 0 then
-		ok, err = pcall(CAH.SendBrowseQuery, { searchString = "", minLevel = 0, maxLevel = UnitLevel("player"), filters = {}, itemClassFilters = filters(entry), sorts = AH.PriceSort() })
+		local level, prefs = UnitLevel("player"), ns.db.prefs
+		local query = { searchString = "", minLevel = math.max(1, level - prefs.behind), maxLevel = level + prefs.ahead, filters = {}, itemClassFilters = filters(entry), sorts = AH.PriceSort() }
+		scan.queries[scan.at] = query
+		ok, err = pcall(CAH.SendBrowseQuery, query)
 	else
 		ok, err = pcall(CAH.RequestMoreBrowseResults)
 	end
 	if not ok then
 		ns.debug("ah: %s query failed: %s", entry.name, tostring(err))
-		scan.missed = true
+		scan.missed[scan.at] = true
 		return nextGroup()
 	end
 
@@ -163,7 +185,7 @@ send = function(g)
 	C_Timer.After(TIMEOUT, function()
 		if g ~= gen or scan.ticket ~= ticket or not scan.waiting then return end
 		ns.debug("ah: %s timed out", entry.name)
-		scan.missed = true
+		scan.missed[scan.at] = true
 		nextGroup()
 	end)
 end
@@ -180,6 +202,8 @@ local function onResults()
 		scan.pages = scan.pages + 1
 		return send(gen)
 	end
+	-- Past the page cap (or an unreadable answer) the group's later pages went unseen.
+	if ns.Secret(full) or full ~= true then scan.missed[scan.at] = true end
 	nextGroup()
 end
 
@@ -187,7 +211,7 @@ function AH.Scan()
 	if not open then return ns.log("open the Auction House first") end
 
 	gen = gen + 1
-	scan = { at = 0, pages = 0, ticket = 0, found = {} }
+	scan = { at = 0, pages = 0, ticket = 0, found = {}, queries = {}, missed = {} }
 	ns.debug("ah: scan start at level %s", tostring(UnitLevel("player")))
 	nextGroup()
 end

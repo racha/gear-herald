@@ -14,6 +14,9 @@ for _, name in ipairs({ "Zones", "Items", "Names", "Enchants", "WeightsLeveling"
 end
 assert(total < MAX_BYTES, "data is " .. total .. " bytes, limit " .. MAX_BYTES)
 local Items, Zones = assert(ns.Items, "ns.Items missing"), assert(ns.Zones, "ns.Zones missing")
+-- The public repo ships GearHerald/ without tools/: the checks against the generators' inputs need it.
+local hasTools = io.open(root .. "/../tools/build-data.lua", "rb")
+if hasTools then hasTools:close() else print("data_spec: skipped, tools/ absent (curated places and harvest checks)") end
 local Quests, Npcs, Objects, Recipes = assert(ns.Quests, "ns.Quests missing"), assert(ns.Npcs, "ns.Npcs missing"), assert(ns.Objects, "ns.Objects missing"), assert(ns.Recipes, "ns.Recipes missing")
 local ItemNames, ItemFrom = assert(ns.ItemNames, "ns.ItemNames missing"), assert(ns.ItemFrom, "ns.ItemFrom missing")
 local needed = {}
@@ -263,7 +266,7 @@ do
 	for name in pairs(want) do assert(seen[name], name .. " missing from Zones") end
 	assert(Zones[232].raid and Zones[232].name == "Molten Core", "Molten Core keeps its raid flag")
 end
-do
+if hasTools then
 	local places = dofile(root .. "/../tools/data/npc_locations.lua")
 	for _, rows in ipairs({ places.npcs, places.objects }) do
 		for id, row in pairs(rows) do assert(type(row.src) == "string" and row.src:match("^https://"), "npc_locations " .. id .. " has no source URL") end
@@ -328,15 +331,17 @@ assert(stats(16690).heal == 20 and stats(16690).spdmg == 7 and not stats(16690).
 assert(not Items[227868] and not Items[221027], "227868/221027 not on Forever")
 
 -- Every item the client lists with spell power carries sp or heal.
-local harvest = assert(io.open(root .. "/../tools/harvest/wowf-1.60.1.70959.tsv", "rb"), "missing harvest")
-local noSp = {}
-for line in harvest:lines() do
-	local id, ok, statList = line:match("^(%d+)\t(%d?)\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t([^\t]*)")
-	local it = id and ok == "1" and statList:find("ITEM_MOD_SPELL_POWER_SHORT=", 1, true) and Items[tonumber(id)]
-	if it and not it.stub and not it.stats.sp and not it.stats.heal then noSp[#noSp + 1] = id end
+if hasTools then
+	local harvest = assert(io.open(root .. "/../tools/harvest/wowf-1.60.1.70959.tsv", "rb"), "missing harvest")
+	local noSp = {}
+	for line in harvest:lines() do
+		local id, ok, statList = line:match("^(%d+)\t(%d?)\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t([^\t]*)")
+		local it = id and ok == "1" and statList:find("ITEM_MOD_SPELL_POWER_SHORT=", 1, true) and Items[tonumber(id)]
+		if it and not it.stub and not it.stats.sp and not it.stats.heal then noSp[#noSp + 1] = id end
+	end
+	harvest:close()
+	assert(#noSp == 0, #noSp .. " items with live spell power and no sp/heal: " .. table.concat(noSp, " ", 1, math.min(10, #noSp)))
 end
-harvest:close()
-assert(#noSp == 0, #noSp .. " items with live spell power and no sp/heal: " .. table.concat(noSp, " ", 1, math.min(10, #noSp)))
 
 -- Level-30 Infernal event copies (seasonal.lua copyNpcs): 288900 is one (Lawbringer Boots 288885 is not in the live client);
 -- Thunderfury's level-45 copy (289294) has no Infernal link and is not.
@@ -470,3 +475,21 @@ assert(Quests[94468].by.zone == 1432, "94468 brazier in Loch Modan")
 assert(Zones[srcOf(22328, "object").zone].name == "Stratholme", "22328 heirlooms in Stratholme")
 -- Junk names (R11): Tim's Test Ranged Weapon.
 assert(not Items[240993], "240993 is a test item")
+
+-- Effects.lua (tools/build-effects.lua) is built from Items.lua: every id it values or leaves to the AI is an item, and both
+-- headers name the same client builds.
+do
+	local fx = {}
+	assert(loadfile(root .. "/Data/Effects.lua"))("GearHerald", fx)
+	for _, t in ipairs({ "Effects", "FxLeft" }) do
+		for id in pairs(assert(fx[t], "ns." .. t .. " missing")) do assert(Items[id], "ns." .. t .. " " .. id .. " is not in Items") end
+	end
+	local function builds(name)
+		local f = assert(io.open(root .. "/Data/" .. name .. ".lua", "rb"))
+		local line = f:read("*l")
+		f:close()
+		return assert(line:match("(wowf %S+ hotfix %S+ %(Era [%d%.]+)"), name .. ".lua header names no builds")
+	end
+	local items, effects = builds("Items"), builds("Effects")
+	assert(items == effects, "Effects.lua (" .. effects .. ") and Items.lua (" .. items .. ") name different builds")
+end

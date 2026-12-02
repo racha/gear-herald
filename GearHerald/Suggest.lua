@@ -40,6 +40,7 @@ local Score, Effort = ns.Score, ns.Effort
 
 local NONE, LAST_SLOT = {}, 18
 local PAIRED, PAIR = { [11] = true, [12] = true }, { [12] = 11, [14] = 13 }
+local OTHER = { [11] = 12, [12] = 11, [13] = 14, [14] = 13, [16] = 17, [17] = 16 }
 local BATCH, TICK = 40, 0.5
 
 local index = {}
@@ -77,26 +78,30 @@ end
 -- Live item data
 
 -- Live stats of era, effect and stub items, and the client's quality and required level; kept once found (the client
--- cache only grows).
-local live, info = {}, {}
+-- cache only grows). Misses are kept too, until the next EG_ITEMS_LOADED.
+local live, info, noLive, noInfo = {}, {}, {}, {}
+
+ns.On("EG_ITEMS_LOADED", function() noLive, noInfo = {}, {} end)
 
 local function liveStats(id, cls)
-	if live[id] == nil then
+	if live[id] == nil and not noLive[id] then
 		local s, d = Score.LinkStats("item:" .. id, cls)
-		if s and next(s) then live[id] = { stats = s, dps = d } end
+		if s and next(s) then live[id] = { stats = s, dps = d } else noLive[id] = true end
 	end
 	return live[id]
 end
 
 local function clientInfo(id)
-	if info[id] then return info[id] end
+	if info[id] or noInfo[id] then return info[id] end
 
+	noInfo[id] = true
 	local api = C_Item
 	local get, cached = api and api.GetItemInfo, api and api.IsItemDataCachedByID
 	if not get or (cached and not cached(id)) then return nil end
 	local ok, name, _, q, _, rl = pcall(get, id)
 	if not ok or not name or ns.Secret(q) or ns.Secret(rl) or type(q) ~= "number" then return nil end
 
+	noInfo[id] = nil
 	info[id] = { q = q, rl = type(rl) == "number" and rl or 0 }
 	return info[id]
 end
@@ -216,10 +221,15 @@ end
 -- Ids the client said it has no data for (items Forever removed): never suggested again this session.
 local missing = {}
 
-local function slotRows(slot, ctx, at, bags, bank)
+local function slotRows(slot, ctx, at, bags, bank, worn)
 	-- Hidden items read as already seen, so neither a bag entry nor a candidate row is made for them. Bags go first: an
-	-- item in both places is the bag row.
+	-- item in both places is the bag row. What the pair's slots hold is seen too: a ring judged from 11 may land on 12.
 	local rows, seen = {}, setmetatable({}, { __index = Suggest.Ignored() })
+	-- ponytail: a second copy of a worn ring, trinket or one-hander is never offered; count copies if players ask.
+	for _, s in ipairs(OTHER[slot] and { slot, OTHER[slot] } or NONE) do
+		local id = (worn[s] or NONE).itemID
+		if id then seen[id] = true end
+	end
 	for _, list in ipairs({ bags, bank }) do
 		local src = list == bags and BAG_SRC or BANK_SRC
 		for _, entry in ipairs(list) do
@@ -248,19 +258,19 @@ local function prepare(ctx)
 	return function(level)
 		if states[level] == nil then states[level] = Score.Build({ class = ctx.class, level = level, spec = ctx.spec, solo = solo, equipped = equipped, totals = ctx.totals }) or false end
 		return states[level] or nil
-	end
+	end, equipped
 end
 
 function Suggest.For(slot, ctx)
-	local at = prepare(ctx)
+	local at, worn = prepare(ctx)
 	if not at(wornAt(ctx, 0)) then return {} end
 
 	local bags, bank = ctx.bags or Suggest.Bags(), ctx.bank or Suggest.Bank()
-	if slot ~= "all" then return slotRows(slot, ctx, at, bags, bank) end
+	if slot ~= "all" then return slotRows(slot, ctx, at, bags, bank, worn) end
 
 	local best = {}
 	for s = 1, LAST_SLOT do
-		for _, row in ipairs(slotRows(s, ctx, at, bags, bank)) do
+		for _, row in ipairs(slotRows(s, ctx, at, bags, bank, worn)) do
 			if not best[row.slot] or better(row, best[row.slot]) then best[row.slot] = row end
 		end
 	end
@@ -273,10 +283,38 @@ end
 ---------------------------------------------------------------------------------------------------------------------
 -- All slots, cached
 
-local cache
+local cache, ratings, ratingsDirty
 
 local function clear() cache = nil end
-for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "EG_BANK_CHANGED", "COMBAT_RATING_UPDATE", "EG_PREFS_CHANGED", "EG_AH_SCANNED", "EG_ITEMS_LOADED", "ZONE_CHANGED_NEW_AREA", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED" }) do ns.On(event, clear) end
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "EG_BANK_CHANGED", "EG_PREFS_CHANGED", "EG_AH_SCANNED", "EG_ITEMS_LOADED", "ZONE_CHANGED_NEW_AREA", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED" }) do ns.On(event, clear) end
+
+-- The ratings Score.Caps reads (melee and spell hit, expertise, defense); no other rating moves a score.
+local CAP_RATINGS = { CR_HIT_MELEE or 6, CR_HIT_SPELL or 8, CR_EXPERTISE or 24, CR_DEFENSE_SKILL or 2 }
+
+local function ratingTotals()
+	local out = {}
+	for i, index in ipairs(CAP_RATINGS) do
+		local ok, v = pcall(GetCombatRating, index)
+		out[i] = ok and not ns.Secret(v) and type(v) == "number" and v or 0
+	end
+	return table.concat(out, ",")
+end
+
+-- COMBAT_RATING_UPDATE fires on every buff that touches a rating; a rebuild mid-fight is wasted, so it waits.
+local function onRatings()
+	if InCombatLockdown and InCombatLockdown() then
+		ratingsDirty = true
+		return
+	end
+	ratingsDirty = false
+	local now = ratingTotals()
+	if now == ratings then return end
+
+	ratings = now
+	clear()
+end
+ns.On("COMBAT_RATING_UPDATE", onRatings)
+ns.On("PLAYER_REGEN_ENABLED", function() if ratingsDirty then onRatings() end end)
 
 function Suggest.All()
 	if cache then return cache end
@@ -284,12 +322,12 @@ function Suggest.All()
 	local ctx = Suggest.Context()
 	if ns.Secret(ctx.level) or type(ctx.level) ~= "number" then return {} end
 
-	local at = prepare(ctx)
-	cache = {}
+	local at, worn = prepare(ctx)
+	cache, ratings = {}, ratingTotals()
 	if not at(wornAt(ctx, 0)) then return cache end
 
 	local bags, bank = Suggest.Bags(), Suggest.Bank()
-	for slot = 1, LAST_SLOT do cache[slot] = PAIR[slot] and cache[PAIR[slot]] or slotRows(slot, ctx, at, bags, bank) end
+	for slot = 1, LAST_SLOT do cache[slot] = PAIR[slot] and cache[PAIR[slot]] or slotRows(slot, ctx, at, bags, bank, worn) end
 	return cache
 end
 

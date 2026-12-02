@@ -68,6 +68,16 @@ assert(saved("verdict: chest ") and saved("UPGRADE"))
 W.slash("why nothing")
 assert(has("usage: /gh why"))
 
+-- /gh selftest: addon version, locale and the overlapping addons that are loaded ("none" without C_AddOns answers).
+W.slash("selftest")
+assert(has("selftest: Gear Herald n/a, locale n/a") and has("selftest: loaded none"))
+local LOADED = { Baganator = true, TomTom = true }
+C_AddOns = { GetAddOnMetadata = function(name, key) return name == "GearHerald" and key == "Version" and "1.0.1" or nil end, IsAddOnLoaded = function(name) return LOADED[name] == true, true end }
+function GetLocale() return "deDE" end
+W.slash("selftest")
+assert(has("selftest: Gear Herald 1.0.1, locale deDE") and has("selftest: loaded Baganator, TomTom"))
+C_AddOns, GetLocale = nil, nil
+
 -- A damaged lastTest is dropped by the repair pass.
 GearHeraldDB = { version = 2, lastTest = "junk" }
 assert(W.ns.LoadDB().lastTest == nil)

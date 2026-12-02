@@ -289,6 +289,11 @@ W.fire("PLAYER_REGEN_ENABLED")
 assert(overlay.shown, "back after the fight")
 overlay.scripts.PostClick(overlay, "RightButton")
 assert(#opened == 3 and not toast.shown and not overlay.shown, "right click only dismisses")
+-- An obtained toast without a slot opens the page itself: EG_SHOW_SLOT would drop it after the window opened.
+ns.On("EG_TOGGLE_WINDOW", function() opened[#opened + 1] = "window" end)
+ns.Fire("EG_GEAR_OBTAINED", 31)
+toast.scripts.OnClick(toast, "LeftButton")
+assert(opened[4] == "window" and #opened == 4, "no slot: EG_TOGGLE_WINDOW")
 
 -- The secure buttons act on the stroke the ActionButtonUseKeyDown cvar picks; ours follow it (in game: cvar 1, down).
 local savedCVar = GetCVarBool

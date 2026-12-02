@@ -26,7 +26,7 @@
 --   EG_COMBAT_START          fired synchronously on PLAYER_REGEN_DISABLED, before the lockdown, so windows can close.
 --
 -- db = { version, debug = bool, debugLog = { lines }, prefs = { src = { [kind] = "prefer"|"normal"|"avoid"|"never" },
---   maxEffort = 1..5, onlyZone, alertZone, alertOutdated, alertBags, solo, tooltip = bool, behind = 1..59, perSlot = 1..10, ahead = 0..5,
+--   maxEffort = 1..5, onlyZone, alertZone, solo, tooltip = bool, behind = 1..59, perSlot = 1..10, ahead = 0..5,
 --   ahAuto = bool (AH.lua scans when the Auction House opens), arrows = bool, rollAdvice = bool (Need/Greed line on loot rolls) },
 --   chars = { ["Name-Realm"] = ... },
 --   ah = AH.lua's own table, lastTest = Debug.lua's last command output, news = WhatsNew.lua's { seen, never },
@@ -152,7 +152,7 @@ local PROFILES, BASES, MULT_MAX = { leveling = true, custom = true }, { leveling
 -- Seasonal and event sources stay hidden until the player allows them (user decision 2026-11-20).
 local DEFAULT_SRC = { rep = "avoid", pvp = "never", event = "never", unknown = "avoid" }
 for _, kind in ipairs(SOURCES) do DEFAULT_SRC[kind] = DEFAULT_SRC[kind] or "normal" end
-ns.DEFAULT_PREFS = { perSlot = 3, ahead = 0, tooltip = true, maxEffort = 5, behind = 8, onlyZone = false, alertZone = true, solo = true, alertOutdated = true, alertBags = true, ahAuto = false, arrows = true, rollAdvice = true, src = DEFAULT_SRC }
+ns.DEFAULT_PREFS = { perSlot = 3, ahead = 0, tooltip = true, maxEffort = 5, behind = 8, onlyZone = false, alertZone = true, solo = true, ahAuto = false, arrows = true, rollAdvice = true, src = DEFAULT_SRC }
 local PREF_KEYS = { src = true }
 for key in pairs(ns.DEFAULT_PREFS) do PREF_KEYS[key] = true end
 
@@ -299,6 +299,8 @@ local function repair(db, fix)
 	end
 
 	local prefs = tableAt(db, "prefs", "", fix)
+	-- Retired in 1.0.1 (nothing read them): dropped without a repair line.
+	prefs.alertOutdated, prefs.alertBags = nil, nil
 	dropUnknown(prefs, PREF_KEYS, "prefs.", fix)
 	local src = tableAt(prefs, "src", "prefs.", fix)
 	for _, kind in ipairs(SOURCES) do default(src, kind, function(v) return PREF[v] end, DEFAULT_SRC[kind], "prefs.src.", fix) end
@@ -308,7 +310,7 @@ local function repair(db, fix)
 	default(prefs, "behind", function(v) return int(v, 1, 59) end, D.behind, "prefs.", fix)
 	default(prefs, "perSlot", function(v) return int(v, 1, 10) end, D.perSlot, "prefs.", fix)
 	default(prefs, "ahead", function(v) return int(v, 0, 5) end, D.ahead, "prefs.", fix)
-	for _, key in ipairs({ "onlyZone", "alertZone", "alertOutdated", "alertBags", "solo", "tooltip", "ahAuto", "arrows", "rollAdvice" }) do default(prefs, key, isBool, D[key], "prefs.", fix) end
+	for _, key in ipairs({ "onlyZone", "alertZone", "solo", "tooltip", "ahAuto", "arrows", "rollAdvice" }) do default(prefs, key, isBool, D[key], "prefs.", fix) end
 
 	local chars = tableAt(db, "chars", "", fix)
 	for key, char in pairs(chars) do
@@ -395,11 +397,21 @@ local function safe(fn, ...)
 	return ok and tostring(value) or "error: " .. tostring(value)
 end
 
+-- Addons whose bags, tooltips, auctions or waypoints overlap ours: the first suspects in a bug report.
+local OTHER_ADDONS = { "Baganator", "Bagnon", "BetterBags", "ElvUI", "EllesmereUI", "Auctionator", "TradeSkillMaster", "Questie", "TomTom" }
+
 function ns.commands.selftest()
 	local version, build, _, interface = GetBuildInfo()
 	local _, class = UnitClass("player")
 	ns.log(string.format("selftest: build %s.%s, interface %s", tostring(version), tostring(build), tostring(interface)))
 	ns.log(string.format("selftest: %s level %s, spec %s, db version %d", tostring(class), safe(UnitLevel, "player"), safe(ns.Spec and ns.Spec.Current), ns.db.version))
+	local addons = C_AddOns or NONE
+	ns.log(string.format("selftest: Gear Herald %s, locale %s", safe(addons.GetAddOnMetadata, addonName, "Version"), safe(GetLocale)))
+	local loaded = {}
+	for _, name in ipairs(OTHER_ADDONS) do
+		if safe(addons.IsAddOnLoaded, name) == "true" then loaded[#loaded + 1] = name end
+	end
+	ns.log("selftest: loaded " .. (loaded[1] and table.concat(loaded, ", ") or "none"))
 end
 
 function GearHerald_OnCompartmentClick() ns.Fire("EG_TOGGLE_WINDOW") end

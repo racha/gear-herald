@@ -325,13 +325,9 @@ assert(ns.CharPage.Anchors().page:IsShown() and guides[#guides] == 12, "window s
 local layer = ns.CharPage.Anchors()
 assert(layer.page.parent == CharacterFrame and layer.tab.parent == CharacterFrame, "page and tab parented to CharacterFrame")
 assert(layer.tab.strata == nil, "tab keeps the window's strata")
-assert(layer.page.strata == "HIGH" and layer.page.level == 510, "no map: HIGH above the pane-host art")
+assert(layer.page.strata == "HIGH" and layer.page.level == 510, "HIGH above the pane-host art")
 WorldMapFrame:Show()
-WorldMapFrame.scripts.OnShow(WorldMapFrame)
-assert(layer.page.strata == "MEDIUM" and layer.page.level == 510, "map shown: down to CharacterFrame's strata")
-WorldMapFrame:Hide()
-WorldMapFrame.scripts.OnHide(WorldMapFrame)
-assert(layer.page.strata == "HIGH" and layer.page.level == 510, "map hidden: HIGH again")
+assert(WorldMapFrame.scripts.OnShow == nil, "the map is not hooked: the page never changes strata while shown")
 assert(layer.tab.level == 7, "tab at the native tabs' level")
 
 ns.CharPage.Anchors().page:Hide()
@@ -396,6 +392,57 @@ function OpenWorldMap() error("blocked") end
 ns.CharPage.Waypoint(1436, 50, 50, "again")
 assert(#points == 3, "OpenWorldMap error swallowed")
 
+-- Combat: events do not refresh the open page; the end of the fight refreshes it once.
+local equippedReads, equipped = 0, ns.Score.Equipped
+function ns.Score.Equipped(...)
+	equippedReads = equippedReads + 1
+	return equipped(...)
+end
+assert(ns.CharPage.Anchors().page:IsShown())
+P.fire("PLAYER_EQUIPMENT_CHANGED")
+local perRefresh = equippedReads
+assert(perRefresh > 0, "out of combat: refreshed")
+equippedReads = 0
+combat = true
+P.fire("PLAYER_EQUIPMENT_CHANGED")
+P.fire("BAG_UPDATE_DELAYED")
+assert(equippedReads == 0, "no refresh in combat")
+combat = false
+P.fire("PLAYER_REGEN_ENABLED")
+assert(equippedReads == perRefresh, "one refresh after the fight")
+P.fire("PLAYER_REGEN_ENABLED")
+assert(equippedReads == perRefresh, "nothing pending: no refresh")
+ns.Score.Equipped = equipped
+
+-- A keybind switching the native page (ToggleCharacter -> ShowSubFrame, no OnModeTabClicked) closes ours.
+CharacterFrame:ShowSubFrame("ReputationFrame")
+assert(not ns.CharPage.Anchors().page:IsShown(), "ShowSubFrame hides the page")
+
+-- A last native tab without an Icon still gets our tab (the debug line no longer stops it).
+local ourTab = ns.CharPage.Anchors().tab
+CharacterFrame:Hide()
+ourTab:Hide()
+CharacterFrameModeTab1.Icon = nil
+CharacterFrame:Show()
+assert(ourTab:IsShown(), "tab shown without the last tab's Icon")
+CharacterFrameModeTab1.Icon = mock()
+
+-- An uncached name: one load callback per item however often the rows refresh; each font string gets its latest refill.
+local loads, refilled = {}, {}
+Item = { CreateFromItemID = function() return { ContinueOnItemLoad = function(_, fn) loads[#loads + 1] = fn end } end }
+local cachedInfo = item.GetItemInfo
+item.GetItemInfo = function() return nil end
+local nameA, nameB = mock(), mock()
+for i = 1, 3 do ns.CharPage.SetName(nameA, 77, function() refilled[#refilled + 1] = "A" .. i end) end
+ns.CharPage.SetName(nameB, 77, function() refilled[#refilled + 1] = "B" end)
+assert(#loads == 1, "one ContinueOnItemLoad per item")
+loads[1]()
+table.sort(refilled)
+assert(#refilled == 2 and refilled[1] == "A3" and refilled[2] == "B", "each font string refilled once, with its latest refill")
+ns.CharPage.SetName(nameA, 77, function() end)
+assert(#loads == 2, "loaded and asked again: a new callback")
+item.GetItemInfo, Item = cachedInfo, nil
+
 -- Pad on fake frames: a stand-in engine that keeps the stack and pops a layer when its owner hides (Pad.Push's hook).
 local stack = {}
 local function drop(fn) for i = #stack, 1, -1 do if fn(stack[i]) then table.remove(stack, i) end end end
@@ -442,6 +489,14 @@ CharacterFrame:Show()
 tab.scripts.OnClick()
 assert(page:IsShown() and not tab.r1:IsShown() and not top(), "off: no R1 glyph, no layer")
 assert(left.alpha == 1 and right.alpha == 1 and nav.alpha == 1 and glyph.alpha == 1, "off: nothing faded")
+
+-- The Gamepad UI turned on with the page open: its layer is pushed then (EG_PAD_CHANGED), and dropped when turned off.
+ns.Pad.on = true
+ns.Fire("EG_PAD_CHANGED")
+assert(top() and top().owner == page and #stack == 1 and left.alpha == 0, "turned on: the page layer, legends faded")
+ns.Pad.on = false
+ns.Fire("EG_PAD_CHANGED")
+assert(not top() and page:IsShown(), "turned off: no layer, the page stays")
 
 -- On: our R1 glyph, the native one faded, the tab layer up.
 page:Hide()
@@ -502,6 +557,10 @@ tabLayer.keys.PADRSHOULDER()
 CharacterFrame:Hide()
 page:Hide()
 assert(nav.alpha == 0 and left.alpha == 1, "window closed: cursor left to Blizzard, legend back")
+
+-- With the Gamepad UI on, the armed page's chat line names the controller route, not C.
+ns.Fire("EG_SHOW_TRACKED", 11)
+assert(P.said("Open the Character window to see %[Item 11%] in Gear Herald%."), "controller hint")
 
 -- Gamepad UI turned off: the native R1 glyph comes back, ours hides.
 ns.Pad.on = false

@@ -14,7 +14,8 @@ assert(db.prefs.src.quest == "normal" and db.prefs.src.raid == "normal" and db.p
 assert(db.prefs.src.rep == "avoid" and db.prefs.src.pvp == "never" and db.prefs.src.unknown == "avoid" and db.prefs.src.event == "never" and db.prefs.perSlot == 3 and db.prefs.tooltip == true)
 assert(db.prefs.ahead == 0 and W.ns.DEFAULT_PREFS.ahead == 0 and db.prefs.ahAuto == false and W.ns.DEFAULT_PREFS.ahAuto == false)
 assert(W.ns.DEFAULT_PREFS.perSlot == 3 and #W.ns.SOURCES == 13)
-assert(db.prefs.onlyZone == false and db.prefs.alertZone == true and db.prefs.alertOutdated == true and db.prefs.alertBags == true and db.debug == false)
+assert(db.prefs.onlyZone == false and db.prefs.alertZone == true and db.debug == false)
+assert(W.ns.DEFAULT_PREFS.alertOutdated == nil and W.ns.DEFAULT_PREFS.alertBags == nil, "retired prefs gone from the defaults")
 assert(db.prefs.solo == true and db.prefs.bestRoll == nil)
 local char = W.ns.Char()
 assert(char.spec == "auto" and next(char.alerted) == nil and next(char.collapsed) == nil and db.chars["Ann-Realm"] == char)
@@ -35,6 +36,10 @@ g, fixed = guideFixes({ done = true, extra = 1 })
 assert(g.done == true and g.extra == nil and fixed == "guide.extra", fixed)
 g, fixed = guideFixes("junk")
 assert(type(g) == "table" and g.done == nil and fixed == "guide", fixed)
+-- Retired prefs (1.0.1): an upgrading player's alertOutdated/alertBags go without a fix or a repair line.
+GearHeraldDB = { version = 2, prefs = { alertOutdated = false, alertBags = true } }
+local retired, retiredFixes = W.ns.LoadDB()
+assert(retired.prefs.alertOutdated == nil and retired.prefs.alertBags == nil and #retiredFixes == 0, table.concat(retiredFixes, ","))
 GearHeraldDB = db
 
 -- Debug ring: nothing kept while off; on, saved at logout; off again, dropped.

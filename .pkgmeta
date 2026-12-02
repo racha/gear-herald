@@ -15,3 +15,5 @@ ignore:
   - .pkgmeta
   - README.md
   - media
+  - tools
+  - docs

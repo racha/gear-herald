@@ -127,7 +127,8 @@ local function on() return ns.db ~= nil and ns.db.prefs.arrows ~= false end
 -- Overlays
 
 local root = CreateFrame("Frame", nil, UIParent)
-local overlays = {}
+-- wanted counts the overlays with want set, so the level follow skips the walk while nothing is marked.
+local overlays, wanted = {}, 0
 
 local function overlay(button)
 	local o = overlays[button]
@@ -144,6 +145,7 @@ local function overlay(button)
 end
 
 local function hide(o)
+	if o.want then wanted = wanted - 1 end
 	o.want = false
 	o:Hide()
 end
@@ -159,6 +161,7 @@ local function show(group, button, anchor, mark)
 	if not mark then return o and hide(o) end
 
 	o = o or overlay(button)
+	if not o.want then wanted = wanted + 1 end
 	o.group, o.button, o.want = group, button, true
 	o:ClearAllPoints()
 	o:SetAllPoints(anchor or button)
@@ -418,10 +421,11 @@ end
 
 local runFollow, runTick, runPoll = guarded("follow", follow), guarded("tick", tick), guarded("poll", poll)
 root:SetScript("OnUpdate", function(_, elapsed)
-	runFollow()
 	tickAt, pollAt = tickAt + elapsed, pollAt + elapsed
 	if tickAt >= TICK then
 		tickAt = 0
+		-- ponytail: a re-raise shows over our mark for up to one tick (0.1 s); per frame again if that is ever seen.
+		if wanted > 0 then runFollow() end
 		runTick()
 	end
 	if pollAt >= POLL then

@@ -612,6 +612,14 @@ ns.On("AUCTION_HOUSE_CLOSED", function()
 	tabHolder:Hide()
 end)
 
+-- Pad.Push is a no-op with the Gamepad UI off, so a page opened before it was turned on has no layer yet.
+ns.On("EG_PAD_CHANGED", function()
+	if not (page and page:IsShown()) then return end
+
+	Pad.Pop(padLayer)
+	Pad.Push(padLayer)
+end)
+
 ns.On("EG_AH_PROGRESS", function(n, total, name)
 	view.progress = string.format("Scanning %s (%d/%d)", name, n, total)
 	refreshList()

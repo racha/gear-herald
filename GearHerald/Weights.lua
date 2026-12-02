@@ -1,7 +1,7 @@
 -- Gear Herald stat weights and stat rules, from docs/scoring-research.md (2026-11-19).
 --   ns.Weights[CLASS][specKey] = { label, role = "melee"|"ranged"|"caster"|"healer"|"tank", hit = "melee"|"spell",
 --     max = { [statKey] = EP per point at 60; dps = melee weapon DPS, rdps = ranged weapon DPS }, twoHand = "yes"|"no"|
---     "either", offhand = "shield"|"weapon"|"held"|"any", dw = dual wield from level 20, slow = slow 2H bonus,
+--     "either", offhand = "shield"|"weapon"|"held"|"any", dw = dual wield (from the class level in Score.lua DUAL_WIELD), slow = slow 2H bonus,
 --     dagger = main-hand dagger bonus, wlock = warlock spirit floor }
 --   ns.Ratings      rating per 1% (defense: per skill point) at every level.
 --   ns.Caps         hit % against same-level mobs (leveling) and a level 63 boss (max); expertise %; defense skill

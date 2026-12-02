@@ -72,7 +72,7 @@ local ROWS = {
 	{ kind = "check", label = "Tooltip lines", key = "tooltip", default = true, help = "Adds the upgrade line to item tooltips." },
 	{ kind = "check", label = "Need/Greed advice on loot rolls", key = "rollAdvice", default = true, help = "Adds Need or Greed above the item name on loot roll windows. It never rolls for you." },
 	{ kind = "check", label = "Scan when the Auction House opens", key = "ahAuto", help = "Runs the Upgrades scan each time you open the AH, at most every 15 minutes." },
-	{ kind = "ignored", label = "Ignored items", help = "Items you hid with the red X in an upgrade's detail. Show lists them so you can restore them." },
+	{ kind = "ignored", label = "Ignored items", help = "Items you hid with the eye icon in an upgrade's detail. Show lists them so you can restore them." },
 	{ kind = "section", label = "Sources" },
 }
 for _, kind in ipairs(ns.SOURCES or NONE) do

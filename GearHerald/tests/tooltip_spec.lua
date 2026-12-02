@@ -4,7 +4,7 @@ local here = (arg and arg[0] or ""):match("^(.*)[/\\]") or "."
 -- run.lua runs every spec in one Lua state: put back what this one replaces.
 local NAMES = { "Enum", "TooltipDataProcessor", "GameTooltip", "ItemRefTooltip", "ShoppingTooltip1", "C_Item", "GetInventoryItemLink", "CreateFrame",
 	"issecretvalue", "MAINHANDSLOT", "SECONDARYHANDSLOT", "INVTYPE_CHEST", "INVTYPE_NECK", "INVTYPE_WEAPON", "INVTYPE_LEGS", "GREEN_FONT_COLOR", "RED_FONT_COLOR",
-	"ORANGE_FONT_COLOR", "GRAY_FONT_COLOR", "DISABLED_FONT_COLOR", "time", "GetMoneyString" }
+	"ORANGE_FONT_COLOR", "GRAY_FONT_COLOR", "DISABLED_FONT_COLOR", "time", "GetMoneyString", "InCombatLockdown" }
 local saved = {}
 for _, name in ipairs(NAMES) do saved[name] = _G[name] end
 
@@ -232,6 +232,8 @@ end
 GameTooltip, ItemRefTooltip, ShoppingTooltip1 = tip(), tip(), tip()
 function time() return 5000 end
 function GetMoneyString(c) return c .. "c" end
+local fighting = false
+function InCombatLockdown() return fighting end
 local function hover(tooltip, link, data)
 	tooltip.out = {}
 	callback(tooltip, data or { hyperlink = link })
@@ -286,6 +288,17 @@ assert(#out == 2 and out[1][1] == "Enchant: Minor Agility (+3 Agility)" and out[
 ns.db.prefs.tooltip = false
 assert(#hover(GameTooltip, "item:2") == 0, "tooltip pref off: no enchant line")
 ns.db.prefs.tooltip, ns.Enchant = true, nil
+-- In combat: no lines at all. Out of it, the environment and the player's state are built once, not per tooltip.
+fighting = true
+assert(#hover(GameTooltip, "item:5") == 0 and #hover(GameTooltip, "item:3") == 0, "combat: nothing added")
+fighting = false
+local states, State = 0, ns.Score.State
+ns.Score.State = function(...) states = states + 1 return State(...) end
+ns.CharDetail = { FxAmount = function() return "x" end }
+W.fire("PLAYER_EQUIPMENT_CHANGED")
+assert(#hover(GameTooltip, "item:3") == 1 and #hover(GameTooltip, "item:5") == 1 and states == 1, "Score.State calls: " .. states)
+ns.Score.State, ns.CharDetail = State, nil
+W.fire("PLAYER_EQUIPMENT_CHANGED")
 GameTooltip.AddLine = function() error("boom") end
 assert(pcall(callback, GameTooltip, { hyperlink = "item:5" }))
 

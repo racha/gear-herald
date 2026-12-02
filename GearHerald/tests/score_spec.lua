@@ -75,8 +75,17 @@ assert(near(Score.Value(hitRing, st, 11), 10 * 1.1 + 5))
 -- The worn item's own hit is freed: same hit as the worn ring is no loss.
 st = build("WARRIOR", "arms", 60, { totals = { hit = 80 }, equipped = { [11] = { slot = 11, cls = 4, sub = 0, stats = { hit = 30 } } } })
 assert(near(Score.Value({ slot = 11, cls = 4, sub = 0, stats = { hit = 30 } }, st, 11), 30 * 1.1))
-st = build("WARRIOR", "fury", 60, { totals = { hit = 60 } })
+local offSword = { slot = 13, cls = 2, sub = 7, stats = {}, dps = 10, spd = 2 }
+st = build("WARRIOR", "fury", 60, { totals = { hit = 60 }, equipped = { [17] = offSword } })
 assert(near(Score.Value({ slot = 11, cls = 4, sub = 0, stats = { hit = 50 } }, st, 11), (20 + 30 * 0.4) * 1.1), "DW past 8%")
+-- The DW segment needs an off-hand weapon in the scored set and a non-ranged spec: Fury on a 2H, BM with a melee pair.
+st = build("WARRIOR", "fury", 60, { totals = { hit = 80 }, equipped = { [16] = { slot = 17, cls = 2, sub = 8, stats = {}, dps = 20, spd = 3.5 } } })
+assert(Score.Value({ slot = 11, cls = 4, sub = 0, stats = { hit = 10 } }, st, 11) == 0, "Fury on a 2H: no second segment")
+st = build("WARRIOR", "fury", 60, { totals = { hit = 80 }, equipped = { [17] = offSword } })
+assert(Score.Value({ slot = 17, cls = 2, sub = 8, stats = { hit = 10 }, dps = 0 }, st, 16) == 0, "a 2H candidate leaves the off hand")
+assert(near(Score.Value({ slot = 13, cls = 2, sub = 7, stats = { hit = 10 }, dps = 0 }, build("WARRIOR", "fury", 60, { totals = { hit = 80 } }), 17), 10 * 0.4 * 1.1), "an off-hand candidate brings the segment")
+st = build("HUNTER", "bm", 60, { totals = { hit = 80 }, equipped = { [16] = offSword, [17] = offSword } })
+assert(Score.Value({ slot = 11, cls = 4, sub = 0, stats = { hit = 10 } }, st, 11) == 0, "BM at the cap: hit worth 0")
 st = build("WARRIOR", "prot", 60, { totals = { expertise = 60, def = 130 } })
 assert(near(Score.Value({ slot = 2, cls = 4, sub = 0, stats = { expertise = 20 } }, st, 2), (5 + 15 * 0.4) * 1.5))
 assert(near(Score.Value({ slot = 2, cls = 4, sub = 0, stats = { def = 20 } }, st, 2), 10 * 0.3), "defense to 440")
@@ -111,6 +120,15 @@ st = build("WARRIOR", "fury", 60, { equipped = { [16] = twoHander } })
 v = Score.Judge({ slot = 13, cls = 2, sub = 7, stats = {}, dps = 10 }, st)
 assert(v.slot == 16 and near(v.gain, Score.Pct(10, 40, 60)), "1H vs half a 2H")
 assert(Score.Judge({ slot = 13, cls = 2, sub = 7, stats = {}, dps = 10 }, build("WARRIOR", "fury", 15, {})).slot == 16, "no dual wield before 20")
+-- Dual wield by class: rogues train it at 10; an off-hand-only weapon (invType 22) needs it too, a feral druid never.
+st = build("ROGUE", "combat", 12, { equipped = { [16] = { slot = 13, cls = 2, sub = 15, stats = {}, dps = 5, spd = 1.8 } } })
+v = Score.Judge({ slot = 13, cls = 2, sub = 15, stats = {}, dps = 4, spd = 1.6 }, st)
+assert(st.dw and v.slot == 17 and v.upgrade and v.empty, "rogue 12: a one-hander fills the empty off hand")
+assert(not build("ROGUE", "combat", 9).dw and not build("WARRIOR", "fury", 19).dw and build("HUNTER", "bm", 20).dw)
+local offDagger = { slot = 22, cls = 2, sub = 15, stats = { agi = 5 }, dps = 30, spd = 1.5 }
+v = Score.Judge(offDagger, build("DRUID", "feralcat", 60))
+assert(v.canUse and v.reason == "spec" and not v.upgrade, "feral 60: no off-hand dagger")
+assert(Score.Judge(offDagger, build("ROGUE", "combat", 12)).slot == 17 and Score.Judge(offDagger, build("ROGUE", "combat", 9)).reason == "spec")
 st = build("ROGUE", "combat", 30, { equipped = { [11] = { slot = 11, cls = 4, sub = 0, stats = { agi = 70 } }, [12] = { slot = 11, cls = 4, sub = 0, stats = { agi = 65 } } } })
 v = Score.Judge({ slot = 11, cls = 4, sub = 0, stats = { agi = 78 } }, st)
 assert(v.slot == 12 and near(v.gain, 20) and v.upgrade, "vs the weaker ring")
@@ -297,9 +315,10 @@ assert(arms(30, store).w.str == 4, "re-resolved after EG_WEIGHTS_CHANGED")
 local fitted = W.ns.WeightProfiles.leveling
 W.ns.WeightProfiles.leveling = { WARRIOR = { arms = { max = Weights.WARRIOR.arms.max, fitted = true, brackets = { { upTo = 39, stats = { str = 2, agi = 0 } } } } } }
 local fw = arms(30, { profile = "leveling" }).w
-assert(fw.str == 2 and fw.sta == nil and fw.armor == nil and fw.hp5 == nil, "fitted: no leveling floors")
+local mods = W.ns.LevelMods
+assert(fw.str == 2 and fw.agi == 0 and fw.hit == nil and fw.sta == mods.sta and fw.armor == mods.armor and fw.hp5 == mods.hp5, "fitted: only the survival floors")
 local solo = Score.Build({ class = "WARRIOR", spec = "arms", level = 30, solo = true, weights = { profile = "leveling" }, equipped = {}, totals = {}, skills = {} })
-assert(near(solo.w.sta, W.ns.SoloMods.sta), "fitted: solo adds")
+assert(near(solo.w.sta, mods.sta + W.ns.SoloMods.sta), "fitted: solo adds")
 assert(arms(45, { profile = "leveling" }).w.str == arms(45, { profile = "easygear" }).w.str, "fitted: past the brackets, max with the floors")
 
 -- A profile spec with suffix = "best": an unrolled random-suffix row (rsMean) scores its base stats plus the pool's best
@@ -324,5 +343,64 @@ local link = { itemID = 990002, slot = 5, cls = 4, sub = 1, stats = { armor = 20
 assert(near(Score.Value(link, warrior, 5), Score.Value(as(link.stats), warrior, 5)), "a link keeps its roll")
 ns.Items, ns.SuffixPools, ns.Suffixes = items, pools, suffixes
 W.ns.WeightProfiles.leveling = fitted
+
+---------------------------------------------------------------------------------------------------------------------
+-- On the shipped data and the default (leveling, fitted) profile.
+
+local function data(file)
+	local t = {}
+	assert(loadfile(here .. "/../Data/" .. file .. ".lua"))("GearHerald", t)
+	return t
+end
+local R = dofile(here .. "/wow.lua")(here .. "/..", { items = data("Items").Items, zones = data("Zones").Zones, class = "WARRIOR", level = 30 })
+R.login()
+local RS, mods = R.ns.Score, R.ns.LevelMods
+local function fresh(class, key, level, equipped) return RS.Build({ class = class, spec = key, level = level, equipped = equipped or {}, totals = {}, skills = {} }) end
+
+-- Fitted brackets keep the survival floors: shadow 14 has no armor, prot 20-24 none either.
+local priest = fresh("PRIEST", "shadow", 3)
+v = RS.Judge({ slot = 5, cls = 4, sub = 1, stats = { armor = 12 } }, priest)
+assert(priest.w.armor >= mods.armor and v.gain > 0 and v.upgrade, "shadow 3: a white chest fills the empty chest")
+for _, level in ipairs({ 19, 22, 27 }) do
+	local prot = fresh("WARRIOR", "prot", level)
+	local armored, bare = RS.Value({ slot = 14, cls = 4, sub = 6, stats = { armor = 500, sta = 5 } }, prot, 17), RS.Value({ slot = 14, cls = 4, sub = 6, stats = { sta = 6 } }, prot, 17)
+	assert(prot.w.armor >= mods.tankArmor and prot.w.sta >= mods.sta and armored > bare, "prot " .. level .. ": armor counts")
+end
+
+-- Client items by link: equip location, class, subclass, stats; the head worn is a plain mail helm.
+local LINKS = {
+	["item:15550"] = { 15550, "INVTYPE_HEAD", 4, 3, { RESISTANCE0_NAME = 173 } },
+	["item:15550:0:0:0:0:0:1012"] = { 15550, "INVTYPE_HEAD", 4, 3, { RESISTANCE0_NAME = 173, ITEM_MOD_INTELLECT_SHORT = 9 } },
+	["item:990100"] = { 990100, "INVTYPE_HEAD", 4, 3, { RESISTANCE0_NAME = 140, ITEM_MOD_STAMINA_SHORT = 4 } },
+	["item:990101"] = { 990101, "INVTYPE_CHEST", 4, 3, {} },
+}
+local loaded = { ["item:15550"] = true, ["item:15550:0:0:0:0:0:1012"] = true, ["item:990100"] = true }
+C_Item = {
+	GetItemInfoInstant = function(link) local f = LINKS[link] return f[1], "Armor", "Mail", f[2], 0, f[3], f[4] end,
+	GetItemStats = function(link) return LINKS[link][5] end,
+	GetItemInfo = function(link) if loaded[link] then return "name", link, 2, 35, 30 end end,
+	RequestLoadItemDataByID = function() end,
+}
+function GetInventoryItemLink(_, slot) return slot == 1 and "item:990100" or nil end
+R.fire("PLAYER_EQUIPMENT_CHANGED")
+
+-- A link without a suffix scores the data's pool mean, as Suggest does; a rolled link keeps its roll.
+local link = RS.ForLink("item:15550")
+local row
+for _, r in ipairs(R.ns.Suggest.For(1, R.ns.Suggest.Context())) do if r.itemID == 15550 then row = r end end
+assert(row and near(link.gain, row.gain) and link.gain > 0 and link.upgrade, "15550: " .. link.gain .. " vs Suggest " .. (row and row.gain or 0))
+local entry = RS.FromLink("item:15550:0:0:0:0:0:1012")
+assert(entry.stats.int == 9 and entry.rsMean == nil and entry.rs == nil, "a rolled link keeps its stats")
+
+-- An item the client has not loaded: judged, not cached; EG_ITEMS_LOADED drops the verdicts.
+local before = RS.ForLink("item:990101")
+assert(before and RS.ForLink("item:990101") ~= before, "not loaded: not cached")
+LINKS["item:990101"][5], loaded["item:990101"] = { RESISTANCE0_NAME = 300, ITEM_MOD_STRENGTH_SHORT = 20 }, true
+local cachedLink = RS.ForLink("item:15550")
+R.ns.Fire("EG_ITEMS_LOADED")
+assert(RS.ForLink("item:15550") ~= cachedLink, "EG_ITEMS_LOADED clears the verdicts")
+local after = RS.ForLink("item:990101")
+assert(after.gain > before.gain and RS.ForLink("item:990101") == after, "loaded: the new stats, cached")
+C_Item, GetInventoryItemLink = nil, nil
 
 io.stdout:write("score_spec: all checks passed\n")
