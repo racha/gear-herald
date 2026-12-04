@@ -42,9 +42,9 @@ local destiny = { itemID = 647, slot = 17, cls = 2, sub = 8, stats = { str = 10 
 assert(near(fx(destiny, arms, 16), 27.19, 0.01), "Destiny, Arms")
 local ret = build("PALADIN", "ret", 60)
 local wolfsbane = { itemID = 267369, slot = 17, cls = 2, sub = 5, stats = {}, dps = 40, spd = 3.4 }
-assert(near(fx(wolfsbane, ret, 16), 3.20, 0.01), "Wolfsbane, Retribution")
+assert(near(fx(wolfsbane, ret, 16), 3.00, 0.01), "Wolfsbane, Retribution")
 local mh50 = { slot = 17, cls = 2, sub = 5, stats = {}, dps = 50, spd = 3.4 }
-assert(near(fx(trinket(11815), build("PALADIN", "ret", 60, { [16] = mh50 }), 13), 3.09, 0.01), "Hand of Justice, Retribution")
+assert(near(fx(trinket(11815), build("PALADIN", "ret", 60, { [16] = mh50 }), 13), 2.90, 0.01), "Hand of Justice, Retribution")
 local axe = { itemID = 871, slot = 13, cls = 2, sub = 0, stats = {}, dps = 40, spd = 1.5 }
 assert(near(fx(axe, build("ROGUE", "combat", 60), 16), 5.78, 0.01), "Flurry Axe in the main hand, Combat")
 local sword2 = { slot = 13, cls = 2, sub = 7, stats = {}, dps = 30, spd = 2.0 }
@@ -99,6 +99,18 @@ local bow = { slot = 15, cls = 2, sub = 2, stats = {}, dps = 30, spd = 3.0 }
 local bm = build("HUNTER", "bm", 60, { [18] = bow })
 assert(near(one({ k = "dmg", v = 60, pct = 10, on = "ranged" }, trinket(), bm, 13), 60 * 0.1 * 20 * F.RANGED_SHOTS / 60 * F.AP_PER_DPS * 0.3), "on ranged, ranged dpsEP from rap")
 assert(one({ k = "dmg", v = 60, pct = 10, on = "ranged" }, trinket(), combat, 13) == 0, "ranged procs only for the ranged role")
+local hit = { k = "dmg", v = 60, pct = 10, on = "hit" }
+assert(near(one(hit, trinket(), bm, 13), 60 * 0.1 * 20 * F.RANGED_SHOTS / 60 * F.AP_PER_DPS * 0.3), "on hit: a hunter's shots")
+local bmMh = build("HUNTER", "bm", 60, { [16] = mh, [18] = bow })
+assert(near(one(hit, trinket(), bmMh, 13), 60 * 0.1 * (20 * F.RANGED_SHOTS + 30 * F.HITS.ranged * 0.1) / 60 * F.AP_PER_DPS * 0.3), "on hit: shots plus a tenth of the swings")
+assert(near(one(hit, trinket(), combat, 13), 60 * 0.1 * events / 60 * dpsEP), "on hit: melee swings")
+assert(near(one({ k = "dmg", v = 60, pct = 50, cd = 20, on = "hit" }, trinket(), combat, 13), 60 / 20 * dpsEP), "on hit: capped by the cooldown")
+assert(one({ k = "dmg", v = 60, ppm = 2, on = "spell" }, trinket(), combat, 13) == 0, "spell PPM: a rogue casts none")
+assert(near(one({ k = "dmg", v = 60, ppm = 2, on = "spell" }, trinket(), build("MAGE", "fire", 60), 13), 2 * F.SP_PER_DPS), "spell PPM: a caster")
+for _, form in ipairs({ "feralcat", "feralbear" }) do
+	assert(one({ k = "dmg", v = 60, ppm = 2, on = "spell" }, trinket(), build("DRUID", form, 60, { [16] = mh }), 13) == 0, form .. ": no spells in form")
+end
+assert(one({ k = "dmg", v = 60, ppm = 2, on = "spell" }, trinket(), build("DRUID", "balance", 60), 13) > 0, "balance casts")
 assert(near(one({ k = "ep", v = 7 }, trinket(), combat, 13), 7), "ep")
 
 -- Weapon skill and weapon-type gates: the main hand's subclass; leveling worth less than max.
@@ -201,7 +213,7 @@ local function sum(list)
 end
 local wornHoj = build("PALADIN", "ret", 60, { [16] = mh50, [13] = trinket(11815) })
 why = Score.Why(trinket(21180), wornHoj, 13)
-assert(#why.fx == 2 and why.fx[1].label == "Earthstrike" and why.fx[1].value > 0 and why.fx[2].label == "Hand of Justice" and near(why.fx[2].value, -3.094, 0.01))
+assert(#why.fx == 2 and why.fx[1].label == "Earthstrike" and why.fx[1].value > 0 and why.fx[2].label == "Hand of Justice" and near(why.fx[2].value, -2.9006, 0.01))
 assert(near(sum(why.rows) + sum(why.fx), Score.Value(trinket(21180), wornHoj, 13) - Score.Base(12, 13, wornHoj)))
 why = Score.Why(trinket(11815), wornHoj, 13)
 assert(#why.fx == 0, "same effect in and out: merged to nothing")
@@ -235,5 +247,55 @@ assert(loadfile(here .. "/../Data/Effects.lua"))("GearHerald", data)
 local asc = data.Effects[22678]
 assert(asc[1].s == "sp" and asc[1].by.caster == 25 and asc[2].s == "heal" and asc[2].by.healer == 56.25 and not asc[1].est)
 assert(data.Effects[10760] == nil, "Swine Fists")
+
+-- Client proc data (build-effects.lua): Gloves of Holy Might fire on any weapon hit, 15%, at most once in 20 s; a client
+-- PPM row; a proc aura with a 0 mask keeps its AI estimate.
+local gloves = data.Effects[867][1]
+assert(gloves.on == "hit" and gloves.pct == 15 and gloves.cd == 20 and gloves.src == "client" and not gloves.ppm)
+local smite = data.Effects[5028][1]
+assert(smite.ppm == 2 and smite.on == "spell" and smite.src == "client")
+local masked = data.Effects[228175][1]
+assert(masked.est and masked.by and not masked.on and not masked.src)
+ns.Effects[867] = data.Effects[867]
+local item867 = { itemID = 867, slot = 10, cls = 4, sub = 2, stats = {} }
+local _, r867 = Score.Fx(item867, build("HUNTER", "bm", 40, { [18] = bow }), 10)
+assert(r867[1] and r867[1].value > 0, "867: a hunter's shots proc it")
+_, r867 = Score.Fx(item867, build("WARRIOR", "fury", 40, { [16] = mh, [17] = oh }), 10)
+assert(near(r867[1].amount, 112 / 20), "867: Fury capped by the 20 s cooldown")
+_, r867 = Score.Fx(item867, build("HUNTER", "bm", 40, { [16] = mh, [18] = bow }), 10)
+assert(near(r867[1].amount, 112 / 20), "867: BM with a melee weapon, still the cooldown")
+ns.Effects[5028] = data.Effects[5028]
+local scepter = { itemID = 5028, slot = 23, cls = 4, sub = 0, stats = {} }
+assert(fx(scepter, build("DRUID", "feralcat", 42), 17) == 0 and fx(scepter, build("DRUID", "balance", 42), 17) > 0, "5028: feral cat 0, balance casts")
+
+-- Ranged-only hit the live harvest drops from Items.lua (Trueaim Gauntlets +3%): hunters only.
+local trueaim = data.Effects[13255] and data.Effects[13255][1]
+assert(trueaim and trueaim.s == "hit" and trueaim.by.ranged == 30 and not trueaim.by.melee and not trueaim.est, "13255: ranged hit")
+ns.Effects[13255] = data.Effects[13255]
+local item13255 = { itemID = 13255, slot = 10, cls = 4, sub = 3, stats = {} }
+assert(fx(item13255, build("HUNTER", "bm", 60), 10) > 0 and fx(item13255, build("WARRIOR", "arms", 60), 10) == 0, "13255: BM yes, Arms no")
+
+-- ProcChance 100 with a sub-second recovery and "chance" in the text is no every-cast proc: a wowsims rate where one
+-- exists (Ignition 1.85), else 1.8 a minute (Blood Siphon). Only Sear ("Harmful spell casts sear") keeps every cast.
+local ignition, siphon = data.Effects[11750][1], data.Effects[10844][1]
+assert(ignition.ppm == 1.85 and ignition.on == "spell" and not ignition.pct, "11750: Ignition PPM")
+assert(siphon.ppm == 1.8 and siphon.on == "spell" and not siphon.pct and siphon.c == 0.5, "10844: Blood Siphon PPM guess")
+ns.Effects[11750] = data.Effects[11750]
+local _, r11750 = Score.Fx({ itemID = 11750, slot = 17, cls = 2, sub = 10, stats = {}, dps = 34.14, spd = 2.9 }, build("MAGE", "fire", 60), 16)
+assert(near(r11750[1].amount, 70 * 1.85 / 60), "11750: about 2.2 DPS, not 28")
+for id, list in pairs(data.Effects) do
+	for _, e in ipairs(list) do assert(not (e.pct == 100 and e.cd and e.cd < 1) or id == 273003, "every-cast proc with a sub-second recovery: " .. id) end
+end
+
+-- Felstriker: 3 s of 100% hit and crit at 0.5 a minute, from the client duration, not an AI flat crit.
+local fel = data.Effects[12590]
+assert(fel[1].s == "crit" and fel[1].ppm == 0.5 and fel[1].dur == 3 and not fel[1].est and fel[2].s == "hit" and fel[2].dur == 3, "12590: Felstriker proc")
+
+-- Heart of Wyrmthalak: 1.95 a minute on melee and ranged hits for 140 Fire, not an AI 2.33 DPS.
+local heart = data.Effects[22321][1]
+assert(heart.k == "dmg" and heart.v == 140 and heart.ppm == 1.95 and heart.on == "hit" and not heart.est, "22321: Flame Lash")
+ns.Effects[22321] = data.Effects[22321]
+local _, r22321 = Score.Fx({ itemID = 22321, slot = 12, cls = 4, sub = 0, stats = {} }, build("WARRIOR", "fury", 60, { [16] = mh, [17] = oh }), 13)
+assert(near(r22321[1].amount, 140 * 1.95 / 60), "22321: about 4.6 DPS")
 
 io.stdout:write("fx_spec: all checks passed\n")

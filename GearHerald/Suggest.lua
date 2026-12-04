@@ -1,5 +1,6 @@
 -- Gear Herald suggestions: ranked upgrade rows from ns.Items, the bags, the saved bank and ns.AHCache (when AH.lua has filled it).
---   Suggest.For(slot, ctx)   slot = equipment slot id (1..18) or "all" (the best row per slot). Rows, best first:
+--   Suggest.For(slot, ctx)   slot = equipment slot id (1..18) or "all" (the best row per slot). Rows, highest gain first
+--                            (then effort, rl, itemID):
 --                            { itemID, slot, gain, effort, src, srcs, rl, rank, link?, reason?, empty?, future? } with gain at
 --                            least Score.THRESHOLD, judged at the level the item is worn at, as Score.ForLink does:
 --                            max(ctx.playerLevel, rl), or Judge's fromLevel when that is later (40 for an armor type), never
@@ -15,15 +16,17 @@
 --                            (Effort.Best bop). A Forever-new copy (dupOf) ranks right behind its sourced twin
 --                            when both are listed.
 --   Suggest.All()            { [slot 1..18] = rows } for the player now (rings and trinkets share one list, each row on
---                            the weaker slot of the pair); cached until gear, spec, level, bags, bank, ratings, prefs, AH scan,
---                            loaded items, zone or a turned-in quest change.
+--                            the weaker slot of the pair); cached until gear, spec, level, carried gear (EG_BAGS_CHANGED),
+--                            bank, ratings, prefs, AH scan, loaded items, zone key or a turned-in quest change.
 --   Suggest.Top(slot, n)     the first n rows of Suggest.All()[slot] that land on slot ({} when none).
 --   Suggest.Warm()           loads era/fx/stub items of the player's level window into the client cache in the background
 --                            (BATCH per TICK); EG_ITEMS_LOADED fires at most once per TICK while they arrive.
 --                            Suggest.Warming() is true until the queue is sent.
 --   Suggest.Context(level)   ctx for the player now, at level (default: own level plus prefs.ahead, at most 60), with skills and lazy standing / done
---                            / onQuest lookups.
---   Suggest.Bags()           equippable bag items as Score.FromLink entries.
+--                            / onQuest lookups; ctx.count(itemID) (bags and bank) and ctx.currency(currencyID), 0 when unreadable.
+--   Suggest.Bags()           equippable bag items as Score.FromLink entries, cached until EG_BAGS_CHANGED, gear or loaded items.
+--   EG_BAGS_CHANGED          fired at most once a frame after BAG_UPDATE_DELAYED, only when the carried gear links (bags
+--                            0-4, sorted) changed: junk loot and moves within the bags fire nothing.
 --   Suggest.Bank()           the character bank's items as Score.FromLink entries, from ns.Char().bank (the links saved the last
 --                            time the bank was open; a session table while the character's name is secret).
 --                            Suggest.InBank(itemID) is true when one of them is that item. EG_BANK_CHANGED fires when the
@@ -153,14 +156,15 @@ local function rowFor(id, item, slot, srcs, ctx, at, rl, bop)
 	if v.reason == "level" and v.fromLevel and v.fromLevel <= ctx.level then v = Score.Judge(item, at(v.fromLevel), only) end
 	if not v.canUse or not v.upgrade then return nil end
 
-	local src, effort, list = Effort.Best(srcs, ctx, ctx.faction, bop)
+	local src, effort, list = Effort.Best(srcs, ctx, ctx.faction, bop, ((ns.Items or NONE)[id] or NONE).il)
 	if not src then return nil end
 
 	return { itemID = id, slot = v.slot, gain = v.gain, effort = effort, src = src, srcs = list, rl = rl, future = ctx.playerLevel and rl > ctx.playerLevel and rl or nil, rank = Effort.Rank(v.gain, effort), link = item.link, reason = v.reason, empty = v.empty }
 end
 
+-- Upgrade % first: effort filters the list (max effort, Never, only this zone), and Prefer / Avoid only break ties.
 local function better(a, b)
-	if a.rank ~= b.rank then return a.rank > b.rank end
+	if a.gain ~= b.gain then return a.gain > b.gain end
 	if a.effort ~= b.effort then return a.effort < b.effort end
 	if a.rl ~= b.rl then return a.rl < b.rl end
 	return a.itemID < b.itemID
@@ -283,10 +287,10 @@ end
 ---------------------------------------------------------------------------------------------------------------------
 -- All slots, cached
 
-local cache, ratings, ratingsDirty
+local cache, cacheZone, ratings, ratingsDirty
 
 local function clear() cache = nil end
-for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "EG_BANK_CHANGED", "EG_PREFS_CHANGED", "EG_AH_SCANNED", "EG_ITEMS_LOADED", "ZONE_CHANGED_NEW_AREA", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED" }) do ns.On(event, clear) end
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "EG_BAGS_CHANGED", "EG_BANK_CHANGED", "EG_PREFS_CHANGED", "EG_AH_SCANNED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED", "MERCHANT_CLOSED", "CURRENCY_DISPLAY_UPDATE" }) do ns.On(event, clear) end
 
 -- The ratings Score.Caps reads (melee and spell hit, expertise, defense); no other rating moves a score.
 local CAP_RATINGS = { CR_HIT_MELEE or 6, CR_HIT_SPELL or 8, CR_EXPERTISE or 24, CR_DEFENSE_SKILL or 2 }
@@ -323,7 +327,7 @@ function Suggest.All()
 	if ns.Secret(ctx.level) or type(ctx.level) ~= "number" then return {} end
 
 	local at, worn = prepare(ctx)
-	cache, ratings = {}, ratingTotals()
+	cache, cacheZone, ratings = {}, ctx.zone, ratingTotals()
 	if not at(wornAt(ctx, 0)) then return cache end
 
 	local bags, bank = Suggest.Bags(), Suggest.Bank()
@@ -409,7 +413,12 @@ end)
 ---------------------------------------------------------------------------------------------------------------------
 -- Player
 
+-- Kept until the carried gear changes (EG_BAGS_CHANGED), gear is worn or an item loads.
+local bagCache, bagSig, bagQueued
+
 function Suggest.Bags()
+	if bagCache then return bagCache end
+
 	local out, get = {}, C_Container
 	if not get then return out end
 
@@ -420,8 +429,46 @@ function Suggest.Bags()
 			if entry then out[#out + 1] = entry end
 		end
 	end
+	bagCache = out
 	return out
 end
+
+-- The carried gear links, sorted: looting junk or moving gear between slots leaves it alone. A link the client cannot
+-- place counts as gear, so an unknown item never hides a change.
+local function bagSignature()
+	local links, get = {}, C_Container
+	if not get then return "" end
+
+	for bag = 0, 4 do
+		for i = 1, get.GetContainerNumSlots(bag) or 0 do
+			local link = get.GetContainerItemLink(bag, i)
+			if link and not ns.Secret(link) then
+				local ok, _, _, _, loc = pcall(C_Item.GetItemInfoInstant, link)
+				if not ok or ns.Secret(loc) or Score.INVTYPE[loc] then links[#links + 1] = link end
+			end
+		end
+	end
+	table.sort(links)
+	return table.concat(links, "\n")
+end
+
+local function checkBags()
+	bagQueued = false
+	local sig = bagSignature()
+	if sig == bagSig then return end
+
+	bagSig, bagCache = sig, nil
+	ns.Fire("EG_BAGS_CHANGED")
+end
+
+-- BAG_UPDATE_DELAYED comes in bursts while looting: one look per frame.
+ns.On("BAG_UPDATE_DELAYED", function()
+	if bagQueued then return end
+
+	bagQueued = true
+	C_Timer.After(0, checkBags)
+end)
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_ITEMS_LOADED" }) do ns.On(event, function() bagCache = nil end) end
 
 ---------------------------------------------------------------------------------------------------------------------
 -- Bank: the links of the character bank tabs, saved while the bank is open (the client reads no bank slot otherwise)
@@ -531,14 +578,26 @@ local function zoneKey(id)
 	return id
 end
 
+local function currentZone()
+	local zone = C_Map and C_Map.GetBestMapForUnit("player")
+	return zone and zoneKey(zone)
+end
+
+-- A new area inside the same zone key (a town, a sub-zone) changes no row.
+ns.On("ZONE_CHANGED_NEW_AREA", function() if cache and currentZone() ~= cacheZone then clear() end end)
+
+-- Bags and bank; a currency's quantity. A failing call or a secret answer reads 0.
+local function itemCount(id) return C_Item.GetItemCount(id, true) end
+local function currency(id) return C_CurrencyInfo.GetCurrencyInfo(id).quantity end
+
 function Suggest.Context(level)
 	local _, class = UnitClass("player")
-	local own, zone = UnitLevel("player"), C_Map and C_Map.GetBestMapForUnit("player")
-	if zone then zone = zoneKey(zone) end
+	local own, zone = UnitLevel("player"), currentZone()
 	local here = zone and ns.Zones and ns.Zones[zone]
+	local counts, currencies = lazy(itemCount), lazy(currency)
 	return {
 		class = class, level = level or lookAhead(own), playerLevel = own, spec = ns.Spec.Current(), faction = UnitFactionGroup("player"),
 		zone = zone, cont = here and here.cont, money = GetMoney(), skills = lazy(skill), standing = lazy(standing), done = lazy(done),
-		onQuest = lazy(onQuest),
+		onQuest = lazy(onQuest), count = function(id) return counts[id] or 0 end, currency = function(id) return currencies[id] or 0 end,
 	}
 end

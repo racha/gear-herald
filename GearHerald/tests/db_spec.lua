@@ -9,14 +9,17 @@ local function new(db) return harness(here .. "/..", { db = db }) end
 local W = new(nil)
 W.login()
 local db = W.ns.db
-assert(db.version == 2 and GearHeraldDB == db and not W.said("repaired"))
+assert(db.version == 4 and GearHeraldDB == db and not W.said("repaired"))
+assert(db.prefs.slotBehind == false and W.ns.DEFAULT_PREFS.slotBehind == false, "level marks on Character slots: off")
+assert(type(db.profiles) == "table" and next(db.profiles) == nil, "no custom profiles yet")
 assert(db.prefs.src.quest == "normal" and db.prefs.src.raid == "normal" and db.prefs.maxEffort == 5 and db.prefs.behind == 8)
 assert(db.prefs.src.rep == "avoid" and db.prefs.src.pvp == "never" and db.prefs.src.unknown == "avoid" and db.prefs.src.event == "never" and db.prefs.perSlot == 3 and db.prefs.tooltip == true)
 assert(db.prefs.ahead == 0 and W.ns.DEFAULT_PREFS.ahead == 0 and db.prefs.ahAuto == false and W.ns.DEFAULT_PREFS.ahAuto == false)
 assert(W.ns.DEFAULT_PREFS.perSlot == 3 and #W.ns.SOURCES == 13)
 assert(db.prefs.onlyZone == false and db.prefs.alertZone == true and db.debug == false)
 assert(W.ns.DEFAULT_PREFS.alertOutdated == nil and W.ns.DEFAULT_PREFS.alertBags == nil, "retired prefs gone from the defaults")
-assert(db.prefs.solo == true and db.prefs.bestRoll == nil)
+assert(db.prefs.solo == false and W.ns.DEFAULT_PREFS.solo == false and db.prefs.bestRoll == nil, "Extra survival: off")
+assert(db.prefs.arrowCorner == "BOTTOMLEFT" and db.prefs.arrowSize == "normal", "upgrade arrows: bottom left, normal size")
 local char = W.ns.Char()
 assert(char.spec == "auto" and next(char.alerted) == nil and next(char.collapsed) == nil and db.chars["Ann-Realm"] == char)
 assert(type(char.tracked) == "table" and #char.tracked == 0 and type(char.bank) == "table" and #char.bank == 0 and db.prefs.src.bank == "normal")
@@ -62,7 +65,7 @@ assert(toggles == 2)
 W.slash("help")
 assert(W.said("selftest") and W.said("debug on|off") and W.said("tour %(the Gear Herald tour%)"))
 W.slash("selftest")
-assert(W.said("WARRIOR level 20, spec arms, db version 2"))
+assert(W.said("WARRIOR level 20, spec arms, db version 4"))
 
 -- Combat start fires synchronously; a failing listener is reported once and the others still run.
 local order = {}
@@ -95,12 +98,22 @@ assert(b.prefs.maxEffort == 5 and b.prefs.behind == 3 and b.prefs.onlyZone == fa
 assert(b.prefs.perSlot == 3 and b.prefs.tooltip == true and b.prefs.src.pvp == "never" and b.prefs.src.event == "never" and b.prefs.src.rep == "avoid", "new keys repaired to their defaults")
 assert(b.prefs.ahead == 0, "ahead out of 0..5 repaired")
 assert(b.prefs.ahAuto == false, "ahAuto not a bool: repaired to off")
+for _, junk in ipairs({ "BOTTOMRIGHT", "topleft", 3 }) do
+	GearHeraldDB = { version = 4, prefs = { arrowCorner = junk, arrowSize = "huge" } }
+	local got, fixes = bad.ns.LoadDB()
+	assert(got.prefs.arrowCorner == "BOTTOMLEFT" and got.prefs.arrowSize == "normal" and table.concat(fixes, ",") == "prefs.arrowCorner,prefs.arrowSize", tostring(junk))
+end
+GearHeraldDB = { version = 4, prefs = { arrowCorner = "TOPRIGHT", arrowSize = "small" } }
+local arrowsKept, arrowFixes = bad.ns.LoadDB()
+assert(arrowsKept.prefs.arrowCorner == "TOPRIGHT" and arrowsKept.prefs.arrowSize == "small" and #arrowFixes == 0, "good values kept")
+GearHeraldDB = b
 local ann = b.chars["Ann-Realm"]
 assert(ann.spec == "auto" and ann.alerted[5] == 20 and ann.alerted[30] == nil and ann.alerted.x == nil and ann.old == nil)
 assert(ann.collapsed[5] == true and ann.collapsed[16] == true and ann.collapsed[19] == nil and ann.collapsed[3] == nil and ann.collapsed.upgrades == nil, "collapsed: slot ids 1..18 = true kept")
 assert(b.chars[3] == nil and b.chars["Bob-Realm"] == nil and bad.said("repaired %d+ damaged saved settings"))
 
--- Tracked items: a damaged list keeps only the valid entries (at most 5, no duplicate id, no stray keys), never errors.
+-- Tracked items: a damaged list keeps only the valid entries (no cap, no duplicate id within a spec, no stray keys), never
+-- errors; an entry without a spec gets the logged-in character's class default (arms), silently.
 local function e(id, extra)
 	local t = { id = id, slot = 1, src = "quest:166", added = 100, gain = 24 }
 	for k, v in pairs(extra or {}) do t[k] = v end
@@ -112,7 +125,7 @@ T.login()
 local list = T.ns.db.chars["Ann-Realm"].tracked
 local ids = {}
 for i, t in ipairs(list) do ids[i] = t.id end
-assert(table.concat(ids, ",") == "1,4,8,9,10" and #list == 5, table.concat(ids, ","))
+assert(table.concat(ids, ",") == "1,4,8,9,10,11" and #list == 6, table.concat(ids, ","))
 assert(list[2].junk == nil and list[2].gain == 24 and list[3].src == nil and list[3].gain == nil, "stray key dropped, optional fields stay optional")
 assert(T.said("repaired %d+ damaged saved settings"))
 
@@ -120,12 +133,23 @@ local fine = tracked({ tracked = { e(1), e(2) } })
 fine.login()
 local kept = fine.ns.db.chars["Ann-Realm"]
 assert(#kept.tracked == 2 and kept.tracked[1].id == 1 and kept.tracked[2].id == 2 and not fine.said("repaired"), "a good list is left alone")
+assert(kept.tracked[1].spec == "arms" and kept.tracked[2].spec == "arms", "pre-1.1.0 entries: the class default")
+
+-- Per spec: the same item may be tracked once per spec; a saved spec override fills spec-less entries; a bad spec goes.
+local specs = tracked({ spec = "fury", tracked = { e(1), e(1, { spec = "prot" }), e(1, { spec = "fury" }), e(2, { spec = 5 }) } })
+specs.login()
+local sl = specs.ns.db.chars["Ann-Realm"].tracked
+assert(#sl == 2 and sl[1].spec == "fury" and sl[2].spec == "prot" and specs.said("repaired"), #sl)
+-- Another character's spec-less entry waits for its own login (its class is unknown here).
+local other = new({ chars = { ["Bob-Realm"] = { tracked = { e(1) } } } })
+other.login()
+assert(other.ns.db.chars["Bob-Realm"].tracked[1].spec == nil and not other.said("repaired"), "other character: no spec yet")
 
 for _, junk in ipairs({ "x", 5, true, { [1] = "a", [3] = e(1), name = "x", [2.5] = 1 }, { e(1), nil, e(2) } }) do
 	local J = tracked({ tracked = junk })
 	J.login()
 	local got = J.ns.db.chars["Ann-Realm"].tracked
-	assert(type(got) == "table" and #got <= 5, tostring(junk))
+	assert(type(got) == "table" and #got <= 2, tostring(junk))
 end
 local missing = tracked({})
 missing.login()
@@ -163,46 +187,102 @@ for _, junk in ipairs({ "x", 5, { [1] = "a", [3] = "b", name = "x" }, { {}, true
 	for _, link in ipairs(got) do assert(type(link) == "string") end
 end
 
--- Weights store: a fresh character is leveling; missing, it is made without a repair line; unknown keys, bad profiles
--- and bases, non-table specs and non-number multipliers go, multipliers are clamped to 0..3.
-assert(char.weights.profile == "leveling" and char.weights.base == "leveling" and next(char.weights.mult) == nil and W.ns.DEFAULT_WEIGHTS == "leveling")
+-- Weights store: a fresh character uses Default for every spec ({ use = {} }); missing, it is made without a repair
+-- line; a good store is left alone; unknown keys, non-string specs and names no longer saved go.
+assert(next(char.weights.use) == nil and char.weights.profile == nil and char.weights.mult == nil and W.ns.DEFAULT_WEIGHTS == "leveling")
 local noWeights = tracked({ spec = "auto" })
 noWeights.login()
-local made = noWeights.ns.db.chars["Ann-Realm"].weights
-assert(made.profile == "leveling" and made.base == "leveling" and next(made.mult) == nil and not noWeights.said("repaired"), "made when missing")
-local good = tracked({ weights = { profile = "custom", base = "leveling", mult = { ret = { str = 2, int = 0 } } } })
+assert(next(noWeights.ns.db.chars["Ann-Realm"].weights.use) == nil and not noWeights.said("repaired"), "made when missing")
+local function store(weights, profiles) return new({ version = 3, profiles = profiles, chars = { ["Ann-Realm"] = { weights = weights } } }) end
+local good = store({ use = { arms = "Mine", fury = "default" } }, { Mine = { stats = { str = 2, agi = 0 } } })
 good.login()
 local kept = good.ns.db.chars["Ann-Realm"].weights
-assert(kept.profile == "custom" and kept.base == "leveling" and kept.mult.ret.str == 2 and kept.mult.ret.int == 0 and not good.said("repaired"), "a good store is left alone")
--- Gear Herald's table is no longer a choice: a saved easygear profile or base reads as leveling, multipliers kept, no repair line.
-for _, profile in ipairs({ "easygear", "custom" }) do
-	local old = tracked({ weights = { profile = profile, base = "easygear", mult = { ret = { str = 2 } } } })
-	old.login()
-	local moved = old.ns.db.chars["Ann-Realm"].weights
-	assert(moved.profile == (profile == "custom" and "custom" or "leveling") and moved.base == "leveling" and moved.mult.ret.str == 2, profile)
-	assert(not old.said("repaired"), profile .. ": no repair line")
-end
-local junk = tracked({ weights = { profile = "best", base = "custom", extra = 1, mult = { ret = { str = 9, agi = -1, int = "x", sta = 0 / 0 }, holy = 3, [4] = {} } } })
+assert(kept.use.arms == "Mine" and kept.use.fury == "default" and good.ns.db.profiles.Mine.stats.str == 2 and not good.said("repaired"), "a good store is left alone")
+local junk = store({ use = { arms = "Gone", fury = 3, [4] = "Mine", prot = "Mine" }, extra = 1 }, { Mine = { stats = {} } })
 junk.login()
 local fixed = junk.ns.db.chars["Ann-Realm"].weights
-assert(fixed.profile == "leveling" and fixed.base == "leveling" and fixed.extra == nil and junk.said("repaired"))
-assert(fixed.mult.ret.str == 3 and fixed.mult.ret.agi == 0 and fixed.mult.ret.int == nil and fixed.mult.ret.sta == nil and fixed.mult.holy == nil and fixed.mult[4] == nil)
+assert(fixed.use.arms == nil and fixed.use.fury == nil and fixed.use[4] == nil and fixed.use.prot == "Mine" and fixed.extra == nil and junk.said("repaired"))
 local notTable = tracked({ weights = "leveling" })
 notTable.login()
-assert(notTable.ns.db.chars["Ann-Realm"].weights.profile == "leveling" and notTable.said("repaired"), "not a table")
+assert(type(notTable.ns.db.chars["Ann-Realm"].weights.use) == "table" and notTable.said("repaired"), "not a table")
+
+-- Profiles (account-wide): names 1-32 characters, trimmed; stats are numbers clamped to 0..20; anything else goes.
+local long = string.rep("x", 33)
+local P = new({ profiles = { Good = { stats = { str = 1.5, agi = 25, sta = -1, int = "x", spi = 0 / 0 }, extra = 1 }, [" Pad"] = { stats = {} }, [long] = { stats = {} }, [""] = { stats = {} }, Bad = "x", NoStats = {}, [7] = { stats = {} } } })
+P.login()
+local pr = P.ns.db.profiles
+local names = {}
+for name in pairs(pr) do names[#names + 1] = tostring(name) end
+assert(table.concat(names, ",") == "Good" and P.said("repaired"), table.concat(names, ","))
+local gs = pr.Good.stats
+assert(gs.str == 1.5 and gs.agi == 20 and gs.sta == 0 and gs.int == nil and gs.spi == nil and pr.Good.extra == nil)
+assert(W.ns.ProfileName("  My scale  ") == "My scale" and W.ns.ProfileName(long) == string.rep("x", 32) and W.ns.ProfileName("   ") == nil)
+assert(W.ns.ProfileName(string.rep("\195\169", 40)) == string.rep("\195\169", 32), "32 characters, not bytes")
+
+-- Migration to version 3: a 1.0.x custom store (profile = "custom", base, mult per spec) becomes "<Class> <Spec> custom",
+-- Default's weights at this level times the multipliers, selected for that spec; a spec the class lacks is dropped; base,
+-- profile and mult go; no repair line. A taken name gets " 2". A non-custom store just loses its old fields.
+local M = new({ version = 2, profiles = { ["Warrior Arms custom"] = { stats = { str = 9 } } }, chars = { ["Ann-Realm"] = { weights = { profile = "custom", base = "easygear", mult = { arms = { str = 2, agi = 0 }, ret = { str = 3 } } } } } })
+M.login()
+local mw, mp = M.ns.db.chars["Ann-Realm"].weights, M.ns.db.profiles
+local default = M.ns.Score.WeightsFor("WARRIOR", "arms", 20, M.ns.db.prefs.solo, {})
+local made = mp["Warrior Arms custom 2"]
+assert(M.ns.db.version == 4 and mw.use.arms == "Warrior Arms custom 2" and mw.use.ret == nil and mp["Warrior Arms custom"].stats.str == 9)
+assert(mw.profile == nil and mw.base == nil and mw.mult == nil and not M.said("repaired"))
+assert(math.abs(made.stats.str - 2 * default.str) < 0.006 and made.stats.agi == 0 and math.abs(made.stats.sta - default.sta) < 0.006, made.stats.str)
+assert(M.ns.Score.WeightsFor("WARRIOR", "arms", 20, true) == made.stats, "the player's arms now scores with it")
+for _, profile in ipairs({ "easygear", "leveling" }) do
+	local plain = new({ version = 2, chars = { ["Ann-Realm"] = { weights = { profile = profile, base = "easygear", mult = { arms = { str = 2 } } } } } })
+	plain.login()
+	local pw = plain.ns.db.chars["Ann-Realm"].weights
+	assert(pw.profile == nil and pw.mult == nil and next(pw.use) == nil and next(plain.ns.db.profiles) == nil and not plain.said("repaired"), profile)
+end
 
 -- Not a table, odd versions, a newer version.
 for _, junk in ipairs({ "garbage", { version = 0 / 0 }, { version = -2 }, { version = 1.5, prefs = 4 } }) do
 	local J = new(junk)
 	J.login()
-	assert(J.ns.db.version == 2 and type(J.ns.db.prefs.src) == "table", tostring(junk))
+	assert(J.ns.db.version == 4 and type(J.ns.db.prefs.src) == "table", tostring(junk))
 end
 -- Version 1 → 2: the old section keys in collapsed go silently; everything else stays.
 local old = new({ version = 1, prefs = { src = { quest = "prefer" }, maxEffort = 4 }, chars = { ["Ann-Realm"] = { spec = "auto", alerted = {}, collapsed = { upgrades = true, outdated = false } } } })
 old.login()
 local o = old.ns.db
-assert(o.version == 2 and next(o.chars["Ann-Realm"].collapsed) == nil and o.prefs.src.quest == "prefer" and o.prefs.maxEffort == 4)
+assert(o.version == 4 and next(o.chars["Ann-Realm"].collapsed) == nil and o.prefs.src.quest == "prefer" and o.prefs.maxEffort == 4)
 assert(o.prefs.src.rep == "avoid" and o.prefs.src.event == "never" and not old.said("repaired"), "new keys arrive as defaults, not repairs")
+-- Version 3 → 4: the old default solo = true turns off once, without a repair line; a later true survives a reload.
+local v3 = new({ version = 3, prefs = { solo = true, maxEffort = 4 } })
+v3.login()
+local p3 = v3.ns.db.prefs
+assert(v3.ns.db.version == 4 and p3.solo == false and p3.maxEffort == 4 and not v3.said("repaired"), "solo turned off once")
+p3.solo = true
+GearHeraldDB = v3.ns.db
+local reloaded = v3.ns.LoadDB()
+assert(reloaded.version == 4 and reloaded.prefs.solo == true, "a later choice stays")
+
+-- A whole 1.0.0 save (version 2, every key it wrote): tracked items get the class spec, ignored items stay, the custom
+-- multipliers become "Warrior Arms custom", solo turns off, the 1.1.0 prefs arrive as defaults, no repair line, version 4.
+local SRC_1_0_0 = { quest = "prefer", vendor = "normal", ah = "normal", bank = "normal", world = "normal", rare = "normal", dungeon = "avoid", raid = "normal", craft = "normal", rep = "avoid", pvp = "never", event = "never", unknown = "avoid" }
+local V1 = new({
+	version = 2, debug = false, ah = { Realm = { scanned = 100 } }, lastTest = { "selftest" }, news = { seen = "1.0.0" }, guide = { done = true },
+	prefs = { src = SRC_1_0_0, perSlot = 4, ahead = 2, tooltip = true, maxEffort = 4, behind = 10, onlyZone = false, alertZone = true, solo = true, alertOutdated = true, alertBags = true, ahAuto = true, arrows = true, rollAdvice = false },
+	chars = { ["Ann-Realm"] = {
+		spec = "auto", alerted = { [5] = 20 }, collapsed = { [5] = true }, ignored = { [202] = true, [303] = true }, bank = { "|Hitem:7|h" },
+		tracked = { { id = 101, slot = 5, src = "quest:166", added = 100, gain = 24 }, { id = 102, slot = 1, added = 200 } },
+		weights = { profile = "custom", base = "leveling", mult = { arms = { str = 2, agi = 0 } } },
+	} },
+})
+V1.login()
+local v1, c1 = V1.ns.db, V1.ns.db.chars["Ann-Realm"]
+assert(v1.version == 4 and not V1.said("repaired"), "loads clean")
+assert(#c1.tracked == 2 and c1.tracked[1].spec == "arms" and c1.tracked[2].spec == "arms" and c1.tracked[1].gain == 24, "tracked items get the spec")
+assert(c1.ignored[202] == true and c1.ignored[303] == true and c1.alerted[5] == 20 and c1.collapsed[5] == true and c1.bank[1] == "|Hitem:7|h", "kept")
+assert(c1.weights.use.arms == "Warrior Arms custom" and v1.profiles["Warrior Arms custom"].stats.agi == 0 and c1.weights.mult == nil and c1.weights.profile == nil, "custom weights become a profile")
+local p1 = v1.prefs
+assert(p1.solo == false and p1.alertOutdated == nil and p1.alertBags == nil, "solo off, retired prefs gone")
+assert(p1.arrowCorner == "BOTTOMLEFT" and p1.arrowSize == "normal" and p1.slotBehind == false, "new prefs at their defaults")
+assert(p1.perSlot == 4 and p1.ahead == 2 and p1.maxEffort == 4 and p1.behind == 10 and p1.ahAuto == true and p1.rollAdvice == false and p1.src.quest == "prefer" and p1.src.dungeon == "avoid", "choices kept")
+assert(v1.news.seen == "1.0.0" and v1.guide.done == true and v1.ah.Realm.scanned == 100 and v1.lastTest[1] == "selftest")
 
 local newer = new({ version = 9 })
 newer.login()
@@ -228,6 +308,30 @@ assert(Spec.Auto("DRUID") == "feralcat" and Spec.Auto("WARLOCK") == "affl", "no 
 S.points, S.traits = { 30, 0, 0 }, false
 assert(Spec.Points() == nil and Spec.Auto("MAGE") == "frost", "no talent API: class default")
 S.traits = true
+
+-- Feral lead: bear-only ranks over cat-only ranks is a bear; cat over bear or unreadable talent spells stay cat;
+-- another lead ignores them; the override still wins. talents[node] = { spellID, ranks } on the middle tree's nodes 3, 4.
+local nodeInfo, talents = C_Traits.GetNodeInfo, {}
+C_Traits.GetNodeInfo = function(config, id)
+	local node, talent = nodeInfo(config, id), talents[id]
+	if talent then node.ranksPurchased, node.activeEntry = talent[2], { entryID = id } end
+	return node
+end
+C_Traits.GetEntryInfo = function(_, entry) return { definitionID = entry } end
+C_Traits.GetDefinitionInfo = function(def) return { spellID = talents[def][1] } end
+S.points, talents = { 2, 0, 1 }, { [3] = { 16929, 3 }, [4] = { 16947, 3 } }
+assert(Spec.Points()[2] == 6 and Spec.Auto("DRUID") == "feralbear", "Thick Hide 3 + Feral Instinct 3: bear")
+assert(Spec.Set("feralcat") and Spec.Current() == "feralcat", "override on a bear build")
+assert(Spec.Set("auto") and Spec.Current() == "feralbear")
+talents = { [3] = { 16958, 2 }, [4] = { 16929, 1 } }
+assert(Spec.Auto("DRUID") == "feralcat", "Blood Frenzy 2 + Thick Hide 1: cat")
+talents = { [3] = { 16929, 3 }, [4] = { 16947, 3 } }
+C_Traits.GetEntryInfo = function() error("boom") end
+assert(Spec.Points()[2] == 6 and Spec.Auto("DRUID") == "feralcat", "spells unreadable: cat")
+C_Traits.GetEntryInfo = function(_, entry) return { definitionID = entry } end
+S.points = { 10, 0, 1 }
+assert(Spec.Auto("DRUID") == "balance", "Balance lead over bear talents")
+
 C_Traits.GetTreeNodes = function() error("boom") end
 assert(Spec.Points() == nil and Spec.Auto("MAGE") == "frost", "a failing call: class default")
 

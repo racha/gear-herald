@@ -1,5 +1,5 @@
--- Gear Herald tracked gear: behind the character page's Track button (right of the cog). The list area holds one compact
--- row per tracked item (UI/CharDetail.lua's Get Item adds them, Track.lua keeps them): icon, name, gain, and the
+-- Gear Herald tracked gear: the character page's Tracking tab. The list area holds one compact
+-- row per item tracked for the spec the page shows (the spec chip; switching it switches the list) (UI/CharDetail.lua's Get Item adds them, Track.lua keeps them): icon, name, gain, and the
 -- current step in short. The right pane (or, collapsed, the list area with Back) holds the selected item's Guide:
 -- header with progress bar, numbered steps with who, where, levels and live quest objectives, Untrack and Show in Easy
 -- Gear. When the store reports an item obtained ("Gear obtained") or one can be got in the zone you entered ("Tracked gear here", EG_TRACKED_HERE), a loot-toast-style frame says so.
@@ -16,7 +16,7 @@
 --   CharTracked.Guide(block)   pure: { done, total, current, rows = { { kind = "step"|"line"|"map", step, n?, line? } } };
 --                              a finished step is its title alone, the others carry their lines and, with a place, a map row;
 --                              current = the current step's row.
---   CharTracked.Count() -> n, cap   tracked items and the cap (0 without the store).
+--   CharTracked.Count() -> n   items tracked for the current spec (0 without the store).
 --   CharTracked.Build(host, actions)  the rows in host; actions = { open() (a row was clicked), show(slot, itemID),
 --                              update() (the data changed: redraw the pane) }.
 --   CharTracked.BuildGuide(panel, onBack) -> frame, CharTracked.Place(host, compact), CharTracked.ShowGuide()
@@ -31,7 +31,7 @@ local CharTracked = {}
 ns.CharTracked = CharTracked
 
 local NONE = {}
-local THROTTLE, CAP, HOLD = 0.2, 5, 5
+local THROTTLE, HOLD = 0.2, 5
 local ROW, EMPTY_H, MAP_H = 40, 80, 26
 -- Guide text caps; a step title or line longer than this ends in "…".
 local TITLE_LINES, TEXT_LINES = 4, 6
@@ -89,12 +89,7 @@ function CharTracked.Guide(b)
 	return { done = done, total = total, current = at, rows = rows }
 end
 
-function CharTracked.Count()
-	local track = ns.Track
-	if not track then return 0, CAP end
-
-	return #track.List(), track.CAP or CAP
-end
+function CharTracked.Count() return ns.Track and #ns.Track.Of() or 0 end
 
 ---------------------------------------------------------------------------------------------------------------------
 -- Data: the store's blocks, cached until something changes, and the picked item.
@@ -359,7 +354,7 @@ local function untrackClick()
 	if not (b and ns.Track) then return end
 
 	PlaySound(SOUNDKIT.IG_QUEST_LOG_ABANDON_QUEST)
-	ns.Track.Remove(b.id)
+	ns.Track.Remove(b.id, ns.Spec.Current())
 	if gBack:IsShown() then guideBack() end
 end
 
@@ -503,7 +498,7 @@ end
 
 local function kindText(b)
 	local label = b.label or ""
-	local effort = b.src and ns.Effort.Of(b.src, ns.Suggest.Context())
+	local effort = b.src and ns.Effort.Of(b.src, ns.Suggest.Context(), nil, ((ns.Items or NONE)[b.id] or NONE).il)
 	if not effort then return label end
 
 	local word = ns.Effort.Word(effort)
@@ -565,7 +560,7 @@ local function schedule()
 	end))
 end
 
-for _, event in ipairs({ "EG_TRACK_CHANGED", "BAG_UPDATE_DELAYED", "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED", "EG_AH_SCANNED" }) do
+for _, event in ipairs({ "EG_TRACK_CHANGED", "EG_SPEC_CHANGED", "BAG_UPDATE_DELAYED", "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED", "EG_AH_SCANNED" }) do
 	ns.On(event, schedule)
 end
 

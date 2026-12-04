@@ -1,8 +1,9 @@
--- Gear Herald character page: a 7th side tab and a page inside CharacterFrame. Left: a spec chip, the settings cog, a
--- one group per equipment slot (header + up to prefs.perSlot upgrade rows); right: the selected upgrade's
--- detail (UI/CharDetail.lua). With the frame collapsed, a row click swaps the list for that detail with Back. The cog
--- swaps the list for the settings list (UI/CharSettings.lua), the Track button right of it for the tracked gear
--- (UI/CharTracked.lua), whose Guide then takes the right pane; at most one of the two is open. Look of probe round 2c (docs/probe-results.md). Our own
+-- Gear Herald character page: a 7th side tab and a page inside CharacterFrame. Left: a spec chip, then the List,
+-- Tracking and Settings tabs over the list area, with an Only this zone checkbox on the List tab. List holds one group
+-- per equipment slot (header + up to prefs.perSlot upgrade rows); right: the selected upgrade's detail
+-- (UI/CharDetail.lua). With the frame collapsed, a row click swaps the list for that detail with Back. Settings swaps
+-- the list for the settings list (UI/CharSettings.lua), Tracking for the tracked gear (UI/CharTracked.lua), whose
+-- Guide then takes the right pane. Look of probe round 2c (docs/probe-results.md). Our own
 -- frames are children of CharacterFrame, so they rise and sink with it like a native page; Blizzard frames are faded
 -- with SetAlpha and watched with hooksecurefunc, nothing else. We never open CharacterFrame ourselves: ToggleCharacter
 -- from addon code taints it (TextStatusBar.lua:110 secret compare), so /gh asks for C instead.
@@ -15,7 +16,7 @@
 --                            { popup, confirm, compactDetail, settings, tracked }, first set wins in that order.
 --   Gamepad (UI/Pad.lua): R1 on the last native tab opens the page; the page layer walks the
 --                            header, the open view and the detail; B per PadBack ("upgrades" in the weights editor returns
---                            to settings), X Tracked, Y Settings, L1 back to the native tab; the chip popup is a modal
+--                            to settings), X Tracking, Y Settings, L1 back to the native tab; the chip popup is a modal
 --                            layer. While the page shows, Blizzard's legend and SmartNavigation cursor are faded.
 --   CharPage.Offer(row)      the row's cached AH source ({ t = "ah", cost, seen }) when any of its sources is one.
 --   CharPage.Bind(itemID)    the item's bind type (2 = on equip) from the data, else the client; nil when unknown.
@@ -24,14 +25,15 @@
 --   CharPage.Waypoint(map, x, y, text)   sets and super-tracks a user waypoint and, out of combat, opens the world map there.
 --   CharPage.SetName(fontString, itemID, refill)   item name in quality colour, RETRIEVING_ITEM_INFO until cached.
 --   CharPage.ScrollList(host, extent, factory)   WowScrollBoxList + MinimalScrollBar filling host; returns the box.
---   CharPage.Anchors()       the page's frames for the tour (UI/Guide.lua): { tab, chip, cog, track, zone, list, detail,
---                            page }; nil before PLAYER_LOGIN builds them.
+--   CharPage.Anchors()       the page's frames for the tour (UI/Guide.lua): { tab, chip, tracking, zone, settings, list,
+--                            detail, page } (tracking and settings the tabs, zone the checkbox); nil before PLAYER_LOGIN.
+--   CharPage.ShowList()      selects the List tab while the page shows (the tour's zone step).
 --   EG_TOGGLE_WINDOW         shows the page, or arms it for the next CharacterFrame show.
 --   EG_WINDOW_SHOWN(page, on)  fired on show and hide.
 --   EG_SHOW_ITEM(itemID, slot)  selects that upgrade (UI/Tracker.lua fires it): listed, or an upgrade past the per-slot cap; says so when
 --                            it is no longer one. Arms the page for the next CharacterFrame show like EG_TOGGLE_WINDOW.
 --   EG_SHOW_TRACKED(itemID)  the tracked view with that item's Guide (the toast click; UI/CharTracked.lua fires it); one no
---                            longer tracked opens the view as Track does. Arms the page with "Press C to see <item>" when closed.
+--                            longer tracked opens the view as the Tracking tab does. Arms the page with "Press C to see <item>" when closed.
 --   EG_SHOW_SLOT(itemID, slot)  the upgrade list with that slot's group open and scrolled to, the item selected while it is
 --                            still listed (the Gear obtained toast click). Armed the same way.
 local _, ns = ...
@@ -50,8 +52,8 @@ local CHECK = "ui-questtracker-tracker-check"
 local ORDER = { 1, 2, 3, 15, 5, 9, 10, 6, 7, 8, 11, 12, 13, 14, 16, 17, 18 }
 local PAIR = { [11] = 12, [12] = 11, [13] = 14, [14] = 13 }
 local TWO_HAND_TEXT = "Two-hand equipped"
-local NO_UPGRADES = "No upgrades within your limits. Open settings (the cog) to raise Max effort or allow more sources."
-local NO_UPGRADES_HERE = "No upgrades in this zone. Turn off Only this zone (the map icon) to see the rest."
+local NO_UPGRADES = "No upgrades within your limits. Open Settings to raise Max effort or allow more sources."
+local NO_UPGRADES_HERE = "No upgrades in this zone. Untick Only this zone to see the rest."
 
 
 function CharPage.Model(ctx, worn, behind, top)
@@ -234,7 +236,7 @@ CharPage.GainText = gainText
 ---------------------------------------------------------------------------------------------------------------------
 -- Page
 
-local button, panel, list, upgradesView, settingsView, scrollBox, detail, leftBlock, rightBlock, chip, popup, cog, footer
+local button, panel, list, upgradesView, settingsView, scrollBox, detail, leftBlock, rightBlock, chip, popup, footer
 local model, ctx, worn, elements, sel, selRow, compact, settings, pendingOpen, pending, want, pendingWant
 local faded, ownCollapsed, legendHooked = {}, {}, {}
 local tabLayer, pageLayer, padQueued, glyphFaded, navFaded
@@ -335,7 +337,9 @@ local function addHighlight(row)
 	row:SetScript("OnLeave", onLeave)
 end
 
-local trackedView, guidePane, track, tracked, zoneButton
+local trackedView, guidePane, tracked, zoneCheck
+-- name -> our tab Button.
+local pageTabs = {}
 
 -- What the list area and the right pane show: the upgrade list, the settings list, the tracked gear or (collapsed,
 -- after a row or tracked item click) the detail or Guide with Back; the right pane shows the detail, the tracked
@@ -596,21 +600,51 @@ local function backToList()
 	showDetail()
 end
 
-local function updateCog() cog.icon:SetVertexColor((settings and NORMAL_FONT_COLOR or HIGHLIGHT_FONT_COLOR):GetRGB()) end
+local function currentTab() return settings and "settings" or tracked and "tracking" or "list" end
+
+-- MinimalTabMixin's look (Blizzard_SharedXML/Shared/Tabs/MinimalTab.lua); its hover atlases are the up ones.
+local function tabLook(tab)
+	local on = tab.selected
+	for _, part in ipairs({ "Left", "Middle", "Right" }) do tab[part]:SetAtlas((on and "Options_Tab_Active_" or "Options_Tab_") .. part, true) end
+	tab.text:SetPoint("BOTTOM", 0, on and 6 or 4)
+	tab.text:SetFontObject((on or tab.over) and "GameFontHighlightSmall" or "GameFontNormalSmall")
+end
+
+local function setTabText(tab, text)
+	tab.text:SetText(text)
+	tab:SetWidth(tab.text:GetStringWidth() + 40)
+end
+
+-- The selected look, the Tracking count and the checkbox (List only, following prefs.onlyZone).
+local function updateTabs()
+	local tracking, current = pageTabs.tracking, currentTab()
+	local n = tracking:IsShown() and ns.CharTracked.Count() or 0
+	setTabText(tracking, n > 0 and "Tracking (" .. n .. ")" or "Tracking")
+	for name, tab in pairs(pageTabs) do
+		tab.selected = name == current
+		tabLook(tab)
+	end
+	zoneCheck:SetShown(current == "list")
+	zoneCheck:SetChecked(ns.db and ns.db.prefs.onlyZone)
+end
 
 -- Called from EG_SHOW_ITEM once the page is up; want is read by keepSelection during this refresh only.
 local function selectItem(key)
 	settings = false
-	updateCog()
+	updateTabs()
 	want, sel = key, key
 	refresh()
 	want = nil
 end
 
-local function toggleSettings()
+-- compact off: in the collapsed frame a tab leaves an open detail for the view it switches to.
+local function selectTab(name)
+	if name == currentTab() then return end
+
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
-	settings = not settings
-	updateCog()
+	settings, tracked, compact = name == "settings", name == "tracking", false
+	if tracked then ns.CharTracked.Reset() end
+	updateTabs()
 	showDetail()
 end
 
@@ -624,26 +658,6 @@ local function settingsHelp(owner, label, text)
 	GameTooltip:Show()
 end
 
--- The quest log's Quests tab icon, lit (active) while the tracked view shows like the tab it comes from; the count
--- under it while anything is tracked.
-local function updateTrack()
-	if not track:IsShown() then return end
-
-	local n = ns.CharTracked.Count()
-	track.icon:SetAtlas(tracked and "questlog-tab-icon-quest" or "questlog-tab-icon-quest-inactive")
-	track.count:SetText(n > 0 and n or "")
-end
-
-local function toggleTracked()
-	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
-	-- compact off: in the collapsed frame the button leaves an open detail for the view it switches to.
-	tracked, settings, compact = not tracked, false, false
-	if tracked and ns.CharTracked then ns.CharTracked.Reset() end
-	updateCog()
-	updateTrack()
-	showDetail()
-end
-
 -- A tracked row was clicked: its Guide in the right pane, or (collapsed) over the list with Back.
 local function openTracked()
 	compact = not paneOpen()
@@ -655,16 +669,14 @@ end
 local function showTracked(id)
 	tracked, settings = true, false
 	compact = ns.CharTracked.Select(id) and not paneOpen()
-	updateCog()
-	updateTrack()
+	updateTabs()
 	showDetail()
 end
 
 -- The Gear obtained toast click: sel without want, so an item that left the list falls back quietly.
 local function showSlot(id, slot)
 	tracked, settings = false, false
-	updateCog()
-	updateTrack()
+	updateTabs()
 	collapsedStore()[slot] = nil
 	sel = slot .. ":" .. id
 	refresh()
@@ -674,7 +686,6 @@ end
 -- Show in Gear Herald: the upgrade list with that item selected, its group opened and scrolled to.
 local function showInList(slot, id)
 	tracked = false
-	updateTrack()
 	collapsedStore()[slot] = nil
 	selectItem(slot .. ":" .. id)
 	scrollBox:ScrollToElementDataByPredicate(function(e) return e.row ~= nil and e.row == selRow end, ScrollBoxConstants.AlignCenter)
@@ -805,73 +816,13 @@ local function buildChip()
 	end)
 end
 
-local function buildCog()
-	-- Own button with the native settings cog (questlog-icon-setting); gold while the settings list shows.
-	cog = CreateFrame("Button", nil, panel)
-	cog:SetSize(22, 22)
-	cog.icon = cog:CreateTexture(nil, "ARTWORK")
-	cog.icon:SetAtlas("questlog-icon-setting", true)
-	cog.icon:SetPoint("CENTER")
-	local glow = cog:CreateTexture(nil, "HIGHLIGHT")
-	glow:SetAtlas("questlog-icon-setting", true)
-	glow:SetPoint("CENTER", cog.icon)
-	glow:SetBlendMode("ADD")
-	glow:SetAlpha(0.4)
-	cog:SetScript("OnMouseDown", function(self, mouse) if mouse == "LeftButton" then self.icon:SetPoint("CENTER", 1, -1) end end)
-	cog:SetScript("OnMouseUp", function(self) self.icon:SetPoint("CENTER") end)
-	cog:SetScript("OnClick", function()
-		tracked = false
-		updateTrack()
-		toggleSettings()
-	end)
-	cog:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Settings")
-		GameTooltip:Show()
-	end)
-	cog:SetScript("OnLeave", hideTip)
-end
-
--- The cog's build with the track icon; hidden without the store or the view (each loads from the toc).
-local function buildTrack()
-	track = CreateFrame("Button", nil, panel)
-	track:SetSize(22, 22)
-	track:SetShown(ns.Track ~= nil and ns.CharTracked ~= nil)
-	track.icon = track:CreateTexture(nil, "ARTWORK")
-	track.icon:SetSize(18, 18)
-	track.icon:SetPoint("CENTER")
-	local glow = track:CreateTexture(nil, "HIGHLIGHT")
-	glow:SetAtlas("questlog-tab-icon-quest")
-	glow:SetSize(18, 18)
-	glow:SetPoint("CENTER", track.icon)
-	glow:SetBlendMode("ADD")
-	glow:SetAlpha(0.4)
-	track.count = track:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
-	track.count:SetPoint("BOTTOMRIGHT", 3, -1)
-	track:SetScript("OnMouseDown", function(self, mouse) if mouse == "LeftButton" then self.icon:SetPoint("CENTER", 1, -1) end end)
-	track:SetScript("OnMouseUp", function(self) self.icon:SetPoint("CENTER") end)
-	track:SetScript("OnClick", toggleTracked)
-	track:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText(string.format("Tracked gear (%d/%d)", ns.CharTracked.Count()))
-		GameTooltip:AddLine("The items you track with Get Item, and the steps to get them.", 1, 1, 1, true)
-		GameTooltip:Show()
-	end)
-	track:SetScript("OnLeave", hideTip)
-	updateTrack()
-end
-
 ---------------------------------------------------------------------------------------------------------------------
--- Only this zone, one click from the header: the quest log's map legend tab icon, lit while on.
+-- Tabs and the Only this zone checkbox. The tabs are own Buttons with MinimalTabTemplate's art, no Blizzard template
+-- or mixin.
 
-local function updateZone()
-	local on = ns.db and ns.db.prefs.onlyZone
-	-- A client without the map legend tab art gets the plain map icon, dimmed while off.
-	if zoneButton.icon:SetAtlas(on and "questlog-tab-icon-maplegend" or "questlog-tab-icon-maplegend-inactive") == false then
-		zoneButton.icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
-		zoneButton.icon:SetDesaturated(not on)
-	end
-end
+local TABS = { { "list", "List" }, { "tracking", "Tracking" }, { "settings", "Settings" } }
+-- MinimalTabTemplate's height; the native Settings panel's gap between tabs.
+local TAB_H, TAB_GAP = 37, 5
 
 local function zoneTip(self)
 	local on = ns.db.prefs.onlyZone
@@ -882,42 +833,70 @@ local function zoneTip(self)
 	GameTooltip:Show()
 end
 
-local function buildZone()
-	zoneButton = CreateFrame("Button", nil, panel)
-	zoneButton:SetSize(22, 22)
-	zoneButton.icon = zoneButton:CreateTexture(nil, "ARTWORK")
-	zoneButton.icon:SetSize(18, 18)
-	zoneButton.icon:SetPoint("CENTER")
-	local glow = zoneButton:CreateTexture(nil, "HIGHLIGHT")
-	glow:SetAtlas("questlog-tab-icon-maplegend")
-	glow:SetSize(18, 18)
-	glow:SetPoint("CENTER", zoneButton.icon)
-	glow:SetBlendMode("ADD")
-	glow:SetAlpha(0.4)
-	zoneButton:SetScript("OnMouseDown", function(self, mouse) if mouse == "LeftButton" then self.icon:SetPoint("CENTER", 1, -1) end end)
-	zoneButton:SetScript("OnMouseUp", function(self) self.icon:SetPoint("CENTER") end)
-	zoneButton:SetScript("OnClick", function(self)
-		local prefs = ns.db.prefs
-		prefs.onlyZone = not prefs.onlyZone
-		PlaySound(prefs.onlyZone and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
+local function buildTabs()
+	local prev
+	for _, def in ipairs(TABS) do
+		local name, label = def[1], def[2]
+		local tab = CreateFrame("Button", nil, panel)
+		tab:SetHeight(TAB_H)
+		tab.Left = tab:CreateTexture(nil, "ARTWORK")
+		tab.Left:SetPoint("BOTTOMLEFT")
+		tab.Right = tab:CreateTexture(nil, "ARTWORK")
+		tab.Right:SetPoint("BOTTOMRIGHT")
+		tab.Middle = tab:CreateTexture(nil, "ARTWORK")
+		tab.Middle:SetPoint("TOPLEFT", tab.Left, "TOPRIGHT")
+		tab.Middle:SetPoint("TOPRIGHT", tab.Right, "TOPLEFT")
+		tab.text = tab:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		setTabText(tab, label)
+		-- Tracking needs the store and the view (each loads from the toc); without it Settings follows List.
+		tab:SetShown(name ~= "tracking" or (ns.Track ~= nil and ns.CharTracked ~= nil))
+		if prev then tab:SetPoint("LEFT", prev, "RIGHT", TAB_GAP, 0) else tab:SetPoint("BOTTOMLEFT", list, "TOPLEFT") end
+		if tab:IsShown() then prev = tab end
+		tab:SetScript("OnMouseDown", function(self, mouse) if mouse == "LeftButton" then self.text:SetPoint("BOTTOM", 1, self.selected and 5 or 3) end end)
+		tab:SetScript("OnMouseUp", tabLook)
+		tab:SetScript("OnClick", function() selectTab(name) end)
+		tab:SetScript("OnEnter", function(self)
+			self.over = true
+			tabLook(self)
+			if name ~= "tracking" then return end
+
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText("The items you track with Get Item, and the steps to get them.", 1, 1, 1, 1, true)
+			GameTooltip:Show()
+		end)
+		tab:SetScript("OnLeave", function(self)
+			self.over = nil
+			tabLook(self)
+			hideTip(self)
+		end)
+		pageTabs[name] = tab
+	end
+
+	zoneCheck = CreateFrame("CheckButton", nil, panel, "MinimalCheckboxArtTemplate")
+	zoneCheck:SetSize(24, 24)
+	zoneCheck:SetPoint("BOTTOMRIGHT", list, "TOPRIGHT", 0, 2)
+	local label = zoneCheck:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	label:SetText("Only this zone")
+	label:SetPoint("RIGHT", zoneCheck, "LEFT", -2, 0)
+	-- The label takes the click too, like the native option checkboxes.
+	zoneCheck:SetHitRectInsets(-label:GetStringWidth() - 2, 0, 0, 0)
+	zoneCheck:SetScript("OnClick", function(self)
+		local on = not not self:GetChecked()
+		ns.db.prefs.onlyZone = on
+		PlaySound(on and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
 		ns.Fire("EG_PREFS_CHANGED")
-		-- The settings list fills on show; re-show it so its checkbox follows.
-		if settingsView:IsShown() then
-			settingsView:Hide()
-			settingsView:Show()
-		end
 		zoneTip(self)
 	end)
-	zoneButton:SetScript("OnEnter", zoneTip)
-	zoneButton:SetScript("OnLeave", hideTip)
-	updateZone()
+	zoneCheck:SetScript("OnEnter", zoneTip)
+	zoneCheck:SetScript("OnLeave", hideTip)
+	updateTabs()
 end
 
 ---------------------------------------------------------------------------------------------------------------------
 -- Gamepad: the page layer (UI/Pad.lua). The right-pane toggle is Blizzard's RightPaneToggleButton, whose OnClick runs
 -- panel-manager code that taints from addon code, so it is never a node and stays mouse/native only.
 
-local HEADER_KEYS = { chip = true, cog = true, track = true, zone = true }
+local HEADER_KEYS = { chip = true, ["tab:list"] = true, ["tab:tracking"] = true, ["tab:settings"] = true, zone = true }
 
 local function backButton()
 	for _, b in ipairs({ detail.back, guidePane and guidePane.back }) do if b:IsVisible() then return b end end
@@ -934,8 +913,8 @@ local BACK = {
 	back = function() backButton():Click() end,
 	-- In the weights editor B goes back to the settings list first.
 	upgrades = function()
-		if not settings then return toggleTracked() end
-		if not ns.CharSettings.Back() then toggleSettings() end
+		if settings and ns.CharSettings.Back() then return end
+		selectTab("list")
 	end,
 }
 
@@ -963,7 +942,10 @@ local function upgradeNodes()
 end
 
 local function pageNodes()
-	local out = { { region = chip, key = "chip" }, { region = cog, key = "cog" }, { region = track, key = "track" }, { region = zoneButton, key = "zone" } }
+	-- Pad.lua drops the hidden ones (Tracking without its modules, the checkbox off the List tab).
+	local out = { { region = chip, key = "chip" } }
+	for _, def in ipairs(TABS) do out[#out + 1] = { region = pageTabs[def[1]], key = "tab:" .. def[1] } end
+	out[#out + 1] = { region = zoneCheck, key = "zone" }
 	local view = settings and ns.CharSettings.PadNodes() or tracked and ns.CharTracked.PadNodes() or upgradeNodes()
 	for _, node in ipairs(view) do out[#out + 1] = node end
 	for _, node in ipairs(ns.CharDetail.PadNodes()) do out[#out + 1] = node end
@@ -987,7 +969,7 @@ local function pagePrompts(_, node)
 	local out = {}
 	if node and (node.select or node.region.Click) then out[#out + 1] = { "PAD1", L.SELECT } end
 	out[#out + 1] = { "PAD2", CharPage.PadBack(padState()) == "pass" and L.CLOSE or L.BACK }
-	if track:IsShown() then out[#out + 1] = { "PAD3", "Tracked" } end
+	if pageTabs.tracking:IsShown() then out[#out + 1] = { "PAD3", "Tracking" } end
 	out[#out + 1] = { "PAD4", "Settings" }
 	if box and box:HasScrollableExtent() then out[#out + 1] = { "GAMEPAD_STICK_RIGHT_VERTICAL", L.SCROLL } end
 	return out
@@ -1006,11 +988,10 @@ pageLayer = {
 			fn()
 		end,
 		PAD3 = function()
-			if not track:IsShown() then return false end
-			track:Click()
+			if not pageTabs.tracking:IsShown() then return false end
+			selectTab("tracking")
 		end,
-		-- The cog's path: it leaves the tracked view first.
-		PAD4 = function() cog:Click() end,
+		PAD4 = function() selectTab("settings") end,
 		-- Back off the end of the strip: hiding reveals the selected native tab, and panel OnHide pushes the tab layer.
 		PADLSHOULDER = function() panel:Hide() end,
 		-- Ours is the end of the strip; taken, so the native cycle does not switch tabs under the page.
@@ -1087,9 +1068,9 @@ local function onLastTab()
 	return last ~= nil and last:GetID() == CharacterFrame.selectedTab
 end
 
--- Insets: list 8,-40 / -8,15 in LeftPaneHost (wider than SkillsFrame's 10 / -25, bar inside), raised by FOOTER for the
+-- Insets: list 8,-72 / -8,15 in LeftPaneHost (wider than SkillsFrame's 10 / -25, bar inside), raised by FOOTER for the
 -- AH status line under it; side pane 16,-14 / -12,14 in RightPaneHost like SkillsFrame (CharDetail.Place). The header
--- row sits in the top 36 px, left of the native collapse button.
+-- row (chip) sits in the top 36 px, left of the native collapse button; the tab row under it sits on the list.
 -- The pane hosts' art children carry absolute levels (divider 505, CharacterFrame.xml), so the page goes above the highest
 -- one. That lands level with the collapse button (510), whose rect none of our mouse frames covers.
 local function artTop(left, right)
@@ -1109,9 +1090,10 @@ local function layer(left, right)
 	panel:SetFrameStrata(strataAbove(CharacterFrame))
 	panel:SetFrameLevel(artTop(left, right) + 5)
 	list:SetFrameLevel(leftBlock:GetFrameLevel() + 2)
-	chip:SetFrameLevel(list:GetFrameLevel() + 4)
-	cog:SetFrameLevel(list:GetFrameLevel() + 4)
-	track:SetFrameLevel(list:GetFrameLevel() + 4)
+	local top = list:GetFrameLevel() + 4
+	chip:SetFrameLevel(top)
+	zoneCheck:SetFrameLevel(top)
+	for _, tab in pairs(pageTabs) do tab:SetFrameLevel(top) end
 end
 
 local function anchor()
@@ -1125,17 +1107,11 @@ local function anchor()
 	chip:ClearAllPoints()
 	-- Starts right of the portrait ring (it reaches about 54 px into the left pane), like the native pages' headers.
 	chip:SetPoint("TOPLEFT", left, "TOPLEFT", 58, -10)
-	cog:ClearAllPoints()
-	cog:SetPoint("TOPLEFT", left, "TOPLEFT", 216, -12)
-	track:ClearAllPoints()
-	track:SetPoint("LEFT", cog, "RIGHT", 2, 0)
-	zoneButton:ClearAllPoints()
-	zoneButton:SetPoint("LEFT", track, "RIGHT", 2, 0)
 	leftBlock:ClearAllPoints()
 	leftBlock:SetPoint("TOPLEFT", left, "TOPLEFT", 0, -36)
 	leftBlock:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT")
 	list:ClearAllPoints()
-	list:SetPoint("TOPLEFT", left, "TOPLEFT", 8, -40)
+	list:SetPoint("TOPLEFT", left, "TOPLEFT", 8, -72)
 	list:SetPoint("BOTTOMRIGHT", left, "BOTTOMRIGHT", -8, 15 + FOOTER)
 	footer:ClearAllPoints()
 	footer:SetPoint("TOPLEFT", list, "BOTTOMLEFT", 6, -5)
@@ -1165,8 +1141,7 @@ local function showPage()
 	if not CharacterFrame:IsShown() or panel:IsShown() then return end
 
 	sel, selRow, compact, settings, tracked = nil, nil, false, false, false
-	updateCog()
-	updateTrack()
+	updateTabs()
 	anchor()
 	fadeBlizzardPage()
 	panel:Show()
@@ -1306,7 +1281,7 @@ local function build()
 	settingsView = CreateFrame("Frame", nil, list)
 	settingsView:SetAllPoints()
 	settingsView:Hide()
-	ns.CharSettings.Build(settingsView, { done = toggleSettings, help = settingsHelp })
+	ns.CharSettings.Build(settingsView, { help = settingsHelp })
 	trackedView = CreateFrame("Frame", nil, list)
 	trackedView:SetAllPoints()
 	trackedView:Hide()
@@ -1316,9 +1291,7 @@ local function build()
 	end
 
 	buildChip()
-	buildCog()
-	buildTrack()
-	buildZone()
+	buildTabs()
 	detail = ns.CharDetail.Build(panel, backToList, selectAfterIgnore)
 
 	panel:SetScript("OnShow", function(self) ns.Fire("EG_WINDOW_SHOWN", self, true) end)
@@ -1326,6 +1299,7 @@ local function build()
 		-- Hidden with the window, the page would stay IsShown and come back with the next C, unfaded.
 		self:Hide()
 		popup:Hide()
+		ns.CharDetail.Confirm():Hide()
 		button:SetChecked(false)
 		restore()
 		padTab()
@@ -1408,7 +1382,14 @@ ns.On("PLAYER_LOGIN", function()
 	if CharacterFrame.TabIndicators then hook(CharacterFrame.TabIndicators, "UpdateTabVisibility", fadeTabGlyph) end
 end)
 
-function CharPage.Anchors() return panel and { tab = button, chip = chip, cog = cog, track = track, zone = zoneButton, list = list, detail = detail, page = panel } end
+function CharPage.Anchors()
+	if not panel then return end
+
+	local tabs = pageTabs
+	return { tab = button, chip = chip, tracking = tabs.tracking, zone = zoneCheck, settings = tabs.settings, list = list, detail = detail, page = panel }
+end
+
+function CharPage.ShowList() if panel and panel:IsShown() then selectTab("list") end end
 
 ns.On("GLOBAL_MOUSE_DOWN", function()
 	if not (popup and popup:IsShown()) or popup:IsMouseOver() or chip:IsMouseOver() then return end
@@ -1456,7 +1437,7 @@ ns.On("EG_SHOW_SLOT", function(itemID, slot)
 end)
 
 local EVENTS = {
-	"PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED", "PLAYER_LEVEL_UP", "TRAIT_CONFIG_UPDATED", "EG_AH_SCANNED", "EG_SPEC_CHANGED",
+	"PLAYER_EQUIPMENT_CHANGED", "EG_BAGS_CHANGED", "PLAYER_LEVEL_UP", "TRAIT_CONFIG_UPDATED", "EG_AH_SCANNED", "EG_SPEC_CHANGED",
 	"EG_PREFS_CHANGED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN", "ZONE_CHANGED_NEW_AREA",
 }
 for _, event in ipairs(EVENTS) do ns.On(event, schedule) end
@@ -1477,11 +1458,15 @@ ns.On("EG_PAD_CHANGED", function()
 	ns.Pad.Push(pageLayer)
 	padFade()
 end)
-ns.On("EG_TRACK_CHANGED", function()
-	if not track then return end
+-- A spec switch shows that spec's tracked list, so its count and checks.
+for _, event in ipairs({ "EG_TRACK_CHANGED", "EG_SPEC_CHANGED" }) do
+	ns.On(event, function()
+		if not panel then return end
 
-	updateTrack()
-	-- Only the visible rows' checks change; a hidden page re-fills on its next show.
-	if panel:IsShown() then scrollBox:ForEachFrame(markTracked) end
-end)
-ns.On("EG_PREFS_CHANGED", function() if zoneButton then updateZone() end end)
+		updateTabs()
+		-- Only the visible rows' checks change; a hidden page re-fills on its next show.
+		if panel:IsShown() then scrollBox:ForEachFrame(markTracked) end
+	end)
+end
+-- /gh and Defaults change prefs.onlyZone too.
+ns.On("EG_PREFS_CHANGED", function() if panel then updateTabs() end end)

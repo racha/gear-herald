@@ -29,7 +29,7 @@ local function env(v, o)
 	o = o or {}
 	return {
 		verdict = function() return v end, top = function() return rows end, wornLink = function(slot) return worn[slot] end,
-		reqLevel = function() return o.rl or 20 end, level = 20, behind = 8, specLabel = "Combat",
+		level = 20, specLabel = "Combat",
 		slotsFor = function() return o.slots or { 5 }, o.equipLoc or "INVTYPE_CHEST" end,
 	}
 end
@@ -43,19 +43,14 @@ end
 -- 1: no verdict.
 assert(#ns.Tooltip.Lines("item:1", { verdict = function() end }) == 0)
 
--- 2: worn, upgrade rows, behind by 12 levels (and 11: not behind, one line).
+-- 2: worn, upgrade rows: one line, and no "levels behind" line however far behind (the page badge says it).
 worn[5], rows = "item:1", { { gain = 23.6 } }
 local t = lines({ canUse = true, gain = 0 }, { rl = 8 })
-assert(#t == 2 and t[1].left == "Upgrades available: best +24%" and t[1].right == "Combat" and t[1].color == "GREEN_FONT_COLOR")
-assert(t[2].left == "12 levels behind" and t[2].color == "RED_FONT_COLOR" and t[2].right == nil)
-t = lines({ canUse = true, gain = 0 }, { rl = 13 })
-assert(#t == 1 and t[1].left:find("best %+24%%"), "7 behind: one line")
-t = lines({ canUse = true, gain = 0 }, { rl = 19 })
-assert(#t == 1, "1 behind: one line")
+assert(#t == 1 and t[1].left == "Upgrades available: best +24%" and t[1].right == "Combat" and t[1].color == "GREEN_FONT_COLOR")
 
--- 3: worn, no rows: only the red level line, else nothing.
+-- 3: worn, no rows: nothing, even 12 levels behind.
 rows = {}
-only(lines({ canUse = true, gain = 0 }, { rl = 8 }), "12 levels behind", nil, "RED_FONT_COLOR")
+assert(#lines({ canUse = true, gain = 0 }, { rl = 8 }) == 0, "no behind line")
 assert(#lines({ canUse = true, gain = 0 }, { rl = 14 }) == 0)
 -- A ring worn in the second slot counts; the top rows are asked for that slot.
 local asked
@@ -164,7 +159,7 @@ t = ns.Tooltip.Lines("item:1", x)
 assert(#t == 2 and t[2].left:find("^On the AH"), "the offer line keeps line 2")
 worn[5], rows = "item:1", { { gain = 23.6 } }
 t = ns.Tooltip.Lines("item:1", fxEnv({ canUse = true, gain = 0 }, { rl = 8 }, blast, 5))
-assert(#t == 2 and t[2].left == "12 levels behind", "case 2 keeps its own line 2")
+assert(#t == 1 and t[1].left:find("^Upgrades available"), "a worn item gets no effect line")
 worn[5], rows = nil, {}
 
 -- Enchant lines on a worn item: the suggestion in green, then how to get it in grey; nothing without one, never on a bag item.
@@ -193,8 +188,8 @@ assert(t[1].left == "Enchant: Greater Striking (+4 Weapon Damage)", t[1].left)
 -- Under the upgrade and level lines; nothing when the current enchant is already the best (Enchant.Best gives nil).
 rows = { { gain = 23.6 } }
 t = enchanted({ id = 247, effect = agility, enchant = { n = "Enchant Bracer - Minor Agility", skill = 115, spell = 7779 } }, { rl = 8 })
-assert(#t == 4 and t[1].left:find("^Upgrades available") and t[2].left == "12 levels behind" and t[3].left:find("^Enchant: ") and t[4].left:find("^Enchanting"))
-assert(#enchanted(nil, { rl = 8 }) == 2, "no enchant: the two lines as before")
+assert(#t == 3 and t[1].left:find("^Upgrades available") and t[2].left:find("^Enchant: ") and t[3].left:find("^Enchanting"))
+assert(#enchanted(nil, { rl = 8 }) == 1, "no enchant: the upgrade line alone")
 worn[5], rows = nil, {}
 t = enchanted({ id = 247, effect = agility, enchant = { n = "x", skill = 1 } })
 assert(#t == 1 and t[1].left == "About the same as equipped · Chest", "a bag item gets no enchant line")
@@ -227,6 +222,7 @@ local function tip()
 	local t = { out = {} }
 	function t:AddLine(text, r, g, b) self.out[#self.out + 1] = { text, nil, r, g, b } end
 	function t:AddDoubleLine(left, right, r, g, b, rr, rg, rb) self.out[#self.out + 1] = { left, right, r, g, b, rr, rg, rb } end
+	function t:HookScript(script, fn) assert(script == "OnTooltipCleared" and not self.cleared, "hooked once") self.cleared = fn end
 	return t
 end
 GameTooltip, ItemRefTooltip, ShoppingTooltip1 = tip(), tip(), tip()
@@ -234,8 +230,10 @@ function time() return 5000 end
 function GetMoneyString(c) return c .. "c" end
 local fighting = false
 function InCombatLockdown() return fighting end
+-- Every Set* call clears the tooltip before the post call.
 local function hover(tooltip, link, data)
 	tooltip.out = {}
+	if tooltip.cleared then tooltip.cleared() end
 	callback(tooltip, data or { hyperlink = link })
 	return tooltip.out
 end
@@ -245,8 +243,8 @@ ns.db.prefs.behind = 8
 -- Worn chest: "Upgrades available" with the best row's gain (chest 2 over chest 1), right side in the spec label's colour.
 local out = hover(GameTooltip, "item:1")
 local label = ns.Weights.ROGUE[ns.Spec.Current()].label
-assert(#out == 2 and out[1][1]:find("^Upgrades available: best %+%d+%%$") and out[1][2] == label and out[1][3] == 0 and out[1][4] == 1, out[1][1])
-assert(out[1][6] == 0.4 and out[2][1] == "10 levels behind" and out[2][3] == 1 and out[2][4] == 0, tostring(out[2] and out[2][1]))
+assert(#out == 1 and out[1][1]:find("^Upgrades available: best %+%d+%%$") and out[1][2] == label and out[1][3] == 0 and out[1][4] == 1, out[1][1])
+assert(out[1][6] == 0.4, "no behind line though 10 levels behind")
 -- A bag item: upgrade and downgrade lines, one line each, in the colours of the table.
 equipped[5] = "item:3"
 W.fire("PLAYER_EQUIPMENT_CHANGED")
@@ -299,6 +297,18 @@ W.fire("PLAYER_EQUIPMENT_CHANGED")
 assert(#hover(GameTooltip, "item:3") == 1 and #hover(GameTooltip, "item:5") == 1 and states == 1, "Score.State calls: " .. states)
 ns.Score.State, ns.CharDetail = State, nil
 W.fire("PLAYER_EQUIPMENT_CHANGED")
+-- A second post call for the same link with no clear in between adds nothing; after a clear, or for another link, it adds again.
+local again = GameTooltip
+again.out = {}
+again.cleared()
+callback(again, { hyperlink = "item:5" })
+callback(again, { hyperlink = "item:5" })
+assert(#again.out == 1, "two post calls, one line: " .. #again.out)
+again.cleared()
+callback(again, { hyperlink = "item:5" })
+assert(#again.out == 2, "added again after a clear")
+callback(again, { hyperlink = "item:3" })
+assert(#again.out == 3, "another link is added")
 GameTooltip.AddLine = function() error("boom") end
 assert(pcall(callback, GameTooltip, { hyperlink = "item:5" }))
 

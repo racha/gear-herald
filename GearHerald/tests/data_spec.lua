@@ -19,6 +19,7 @@ local hasTools = io.open(root .. "/../tools/build-data.lua", "rb")
 if hasTools then hasTools:close() else print("data_spec: skipped, tools/ absent (curated places and harvest checks)") end
 local Quests, Npcs, Objects, Recipes = assert(ns.Quests, "ns.Quests missing"), assert(ns.Npcs, "ns.Npcs missing"), assert(ns.Objects, "ns.Objects missing"), assert(ns.Recipes, "ns.Recipes missing")
 local ItemNames, ItemFrom = assert(ns.ItemNames, "ns.ItemNames missing"), assert(ns.ItemFrom, "ns.ItemFrom missing")
+local CurrencyNames = assert(ns.CurrencyNames, "ns.CurrencyNames missing")
 local needed = {}
 
 local function check(cond, id, msg) if not cond then error("item/zone " .. tostring(id) .. ": " .. msg, 2) end end
@@ -62,6 +63,11 @@ local function checkSrc(id, s)
 	check(s.evt == nil or s.evt == true, id, "src evt")
 	check(s.from == nil or (s.t == "quest" and (s.from == "dungeon" or s.from == "raid")), id, "src from")
 	if s.need then needed[s.need] = true end
+	check(s.pay == nil or (s.t == "vendor" and #s.pay > 0), id, "src pay")
+	for _, p in ipairs(s.pay or {}) do
+		check((p.n == nil or (isInt(p.n) and p.n > 0)) and ((p.c and CurrencyNames[p.c]) or (p.i and ItemNames[p.i])), id, "src pay " .. tostring(p.c or p.i) .. " unnamed")
+		if p.i then needed[p.i] = true end
+	end
 	check(s.pvp == nil or (s.t == "vendor" and s.pvp >= 0 and s.pvp <= 14), id, "src pvp")
 	if s.t == "quest" then check(Quests[s.id], id, "quest " .. s.id .. " has no Names entry") end
 	if s.t == "vendor" or s.t == "drop" then check(Npcs[s.id], id, "npc " .. s.id .. " has no Names entry") end
@@ -291,6 +297,21 @@ assert(zoneless <= 3, zoneless .. " drop sources without a zone")
 local v = srcOf(4788, "vendor")
 assert(v.id == 1669 and v.zone == 1436 and v.fac == nil and v.cost > 0, "4788 vendor source")
 
+-- Pix Xizzix (227853, Booty Bay) takes only Tarnished Undermine Real (currency 3469): every item he sells has its count and no copper cost.
+do
+	local pix = 0
+	for id, it in pairs(Items) do
+		for _, s in ipairs(it.src) do
+			if s.t == "vendor" and s.id == 227853 then
+				pix = pix + 1
+				assert(not s.cost and s.pay and #s.pay == 1 and s.pay[1].c == 3469 and isInt(s.pay[1].n), id .. " Pix price")
+			end
+		end
+	end
+	assert(pix == 37 and CurrencyNames[3469] == "Tarnished Undermine Real", pix .. " Pix items")
+	assert(srcOf(272393, "vendor").pay[1].n == 100 and srcOf(228175, "vendor").pay[1].n == 15, "Pix counts")
+end
+
 assert(Zones[1436].name == "Westfall" and Zones[1436].cont == 1415, "Westfall zone")
 
 -- Hakkari Breastplate and Shroud: QuestieDB's level-17 Black Bear Patriarch (1189) sighting is gone; BoP never drops off-level.
@@ -454,6 +475,17 @@ do
 	assert(seal.id == 396 and seal.chain == 12 and seal.from == "dungeon" and Quests[389].pre[1] == 373, "2933 chain")
 	assert(step.t == "item" and step.from.id == 639 and Zones[step.from.zone].name == "The Deadmines", "2933 chain starter from VanCleef")
 end
+-- Faction chains: The Tempest's Weapons (96016, Alliance) shares a preQuestSingle with the Horde chain; its pre is the Alliance
+-- one (Call of Air 94789 from Ironforge).
+do
+	local pre, horde = Quests[96016].pre, { [1531] = true, [79360] = true, [79364] = true, [79361] = true, [79366] = true }
+	assert(table.concat(pre, ",") == "94789,96264,79358,96135", "96016 pre is the Alliance chain: " .. table.concat(pre, ","))
+	for _, p in ipairs(pre) do assert(not horde[p], "96016 pre holds Horde quest " .. p) end
+	assert(srcOfQuest(280604, 96016).chain == 5 and srcOfQuest(280604, 79442).chain == 6, "280604 chain lengths per faction")
+	assert(srcOfQuest(280604, 96016).lvl == 30 and srcOfQuest(280604, 79442).lvl == 30, "280604 chains open at 30")
+end
+-- A quest source's lvl is the chain's highest required level: 79678 opens at 26, a step before it at 32.
+assert(srcOfQuest(213105, 79678).lvl == 32, "213105 chain required level")
 -- PvP halls (R3): Warlord's Silk Cowl from Lady Palanseer, Hall of Legends: placed at its entrance in Orgrimmar, Horde.
 local pal = srcOf(16533, "vendor")
 assert(pal.zone == 1454 and pal.fac == 2 and pal.x, "16533 vendor in Orgrimmar")
@@ -475,6 +507,9 @@ assert(Quests[94468].by.zone == 1432, "94468 brazier in Loch Modan")
 assert(Zones[srcOf(22328, "object").zone].name == "Stratholme", "22328 heirlooms in Stratholme")
 -- Junk names (R11): Tim's Test Ranged Weapon.
 assert(not Items[240993], "240993 is a test item")
+-- Blizzard's test sets: 90 Epic Warrior Gun, 90 Epic Frost Gloves, 63 Green Rogue Belt.
+for _, id in ipairs({ 20146, 20328, 20311 }) do assert(not Items[id], id .. " is a test item") end
+for id, name in pairs(ItemNames) do assert(not name:find("^%d+ [EGB]%a+ "), id .. " " .. name .. " is a test item") end
 
 -- Effects.lua (tools/build-effects.lua) is built from Items.lua: every id it values or leaves to the AI is an item, and both
 -- headers name the same client builds.

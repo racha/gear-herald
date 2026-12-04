@@ -1,17 +1,21 @@
--- Gear Herald settings list: behind the character page's cog, in the left pane's list area. Every change writes
+-- Gear Herald settings list: the character page's Settings tab, in the left pane's list area. Every change writes
 -- ns.db.prefs and fires EG_PREFS_CHANGED, so the page behind it refreshes at once. Own frames with the dropdown and
 -- minimal checkbox art; no Blizzard Settings or Menu code.
 --   CharSettings.ROWS        the rows in order: { kind = "section"|"stepper"|"check"|"cycle"|"profile"|"edit"|"ignored"|"buttons",
 --                            label, key? (prefs key), source? (prefs.src kind; a check row is on unless that source is Never),
---                            weights? (the "profile" row, Stat weights: the ns.StatWeights profile), options?, text? (a profile
---                            row's values and their words), min?, max?, default?, value?(v) -> text, help? (text, or fn(data) -> text) }.
+--                            weights? (the "profile" row, Stat weights: the current spec's ns.StatWeights choice), options?
+--                            (a list, or fn() -> list), text? (a profile row's words for its values; others show as they are),
+--                            min?, max?, default?, value?(v) -> text, help? (text, or fn(data) -> text) }.
 --                            The edit row ("Edit weights") opens the weights editor in the same list.
---   CharSettings.Build(host, actions)  fills host with the list; actions = { done(), help(owner, label, text) }.
+--   CharSettings.Build(host, actions)  fills host with the list; actions = { help(owner, label, text) }.
 --   CharSettings.Rows(ignored, open)  pure: ROWS, and under the "ignored" row while open one { kind = "restore", itemID }
 --                            per hidden item (lowest id first) and a { kind = "restoreAll" } row.
---   CharSettings.EditorRows(class, specKey)  the weights editor: a section "Stat weights · <spec label>", one stepper per
---                            ns.StatWeights.Keys stat ({ stat, specKey }, value in tenths 0..30 shown "×1.0", help = the
---                            effective weight at the player's level), then { kind = "editButtons" } (Reset, Back).
+--   CharSettings.EditorRows(class, specKey)  the weights editor: a section "Stat weights · <spec label>", the Stat weights
+--                            row, one { kind = "weight", stat, specKey } per StatWeights.Keys stat (Default: the number,
+--                            read-only; a custom profile: an edit box, 0..20, saved on Enter or focus loss), then
+--                            { kind = "weightButtons" } (Default: Copy to new profile, Import; custom: New, Import, Export)
+--                            and { kind = "editButtons" } (Delete for a custom profile, Back), or { kind = "confirmDelete" }.
+--   CharSettings.Popup()     the Import/Export box (own frame on UIParent, DIALOG); nil before its first use.
 --   CharSettings.Back() -> bool  closes the editor back to the settings list; false when it was not open (pad B).
 --   CharSettings.PadStep(row, value, dir) -> value  pure: a stepper's value moved by dir (-1 | 1) and clamped to min..max,
 --                            a cycle's value moved by dir through its options (default the source prefs), wrapping.
@@ -21,9 +25,12 @@ local CharSettings = {}
 ns.CharSettings = CharSettings
 
 local NONE = {}
-local HEIGHT = { section = 28, stepper = 30, check = 30, cycle = 26, profile = 26, edit = 30, buttons = 34, editButtons = 34, ignored = 30, restore = 26, restoreAll = 30 }
+local HEIGHT = {
+	section = 28, stepper = 30, check = 30, cycle = 26, profile = 26, edit = 30, buttons = 34, editButtons = 34, ignored = 30, restore = 26, restoreAll = 30,
+	weight = 26, weightButtons = 34, confirmDelete = 34,
+}
 local CYCLE = { "prefer", "normal", "avoid", "never" }
--- A profile row (Stat weights) is a cycle over its own options.
+-- A profile row (Stat weights, arrow corner and size) is a cycle over its own options.
 local CYCLES = { cycle = true, profile = true }
 local CYCLE_TEXT = { prefer = "Prefer", normal = "Normal", avoid = "Avoid", never = "Never" }
 local CYCLE_COLOR = { prefer = "GREEN_FONT_COLOR", normal = "HIGHLIGHT_FONT_COLOR", avoid = "ORANGE_FONT_COLOR", never = "RED_FONT_COLOR" }
@@ -33,8 +40,7 @@ local SOURCE_LABEL = {
 	craft = "Crafted", rep = "Reputation vendor", pvp = "PvP vendor", unknown = "Unknown source",
 }
 local SOURCE_HELP = "Prefer: counts as easier. Normal: as rated. Avoid: counts as harder, listed last. Never: hidden."
-local PROFILE_TEXT = { leveling = "Default", custom = "Custom" }
-local TIMES = "\195\151"
+local PROFILE_TEXT = { default = "Default" }
 local STAT = {
 	str = ITEM_MOD_STRENGTH_SHORT or "Strength", agi = ITEM_MOD_AGILITY_SHORT or "Agility", sta = ITEM_MOD_STAMINA_SHORT or "Stamina",
 	int = ITEM_MOD_INTELLECT_SHORT or "Intellect", spi = ITEM_MOD_SPIRIT_SHORT or "Spirit", ap = ITEM_MOD_ATTACK_POWER_SHORT or "Attack Power",
@@ -58,18 +64,29 @@ local function aheadText(v)
 	return "+" .. v .. (v == 1 and " level" or " levels")
 end
 
+local WEIGHTS_ROW = {
+	kind = "profile", label = "Stat weights", weights = true, options = function() return ns.StatWeights.Choices() end, text = PROFILE_TEXT,
+	help = "Which stat values score your gear for this spec. Default follows your level; a profile of your own keeps its numbers at every level. Each spec remembers its choice.",
+}
+
 local ROWS = {
 	{ kind = "section", label = "General" },
 	{ kind = "stepper", label = "Upgrades per slot", key = "perSlot", min = 1, max = 10, default = 3, help = "How many upgrades each slot lists." },
 	{ kind = "stepper", label = "Show upgrades ahead", key = "ahead", min = 0, max = 5, default = 0, value = aheadText, help = "Also list upgrades you can wear up to this many levels above you." },
 	{ kind = "stepper", label = "Max effort", key = "maxEffort", min = 1, max = 5, default = 5, value = effortText, help = "Hides anything harder to get than this." },
 	{ kind = "stepper", label = "Slot is behind after", key = "behind", min = 3, max = 20, default = 8, value = function(v) return v .. " levels" end, help = "Marks a slot when its item is this many levels under you." },
-	{ kind = "check", label = "Only this zone", key = "onlyZone", help = "Lists only upgrades you can get in the zone you are in." },
 	{ kind = "check", label = "Alert when a tracked item is here", key = "alertZone", default = true, help = "Says so once when you enter a zone where a tracked item can be got." },
-	{ kind = "check", label = "Solo play", key = "solo", default = true, help = "Counts stamina and armor a little more while levelling." },
-	{ kind = "profile", label = "Stat weights", weights = true, options = { "leveling", "custom" }, text = PROFILE_TEXT, help = "Which stat values score your gear. Custom lets you change each stat for your spec." },
-	{ kind = "edit", label = "Edit weights", help = "Change how much each stat counts for your spec." },
+	{ kind = "check", label = "Extra survival (Stamina, armor)", key = "solo", help = "Values Stamina and armor more while levelling, for safer pulls." },
+	WEIGHTS_ROW,
+	{ kind = "edit", label = "Edit weights", help = "Shows what each stat is worth for your spec. Profiles of your own can be changed, imported and exported (Pawn scale strings)." },
 	{ kind = "check", label = "Tooltip lines", key = "tooltip", default = true, help = "Adds the upgrade line to item tooltips." },
+	{ kind = "check", label = "Level marks on Character slots", key = "slotBehind", help = "Shows how many levels behind a worn item is, on the Character window slots." },
+	{ kind = "check", label = "Upgrade arrows", key = "arrows", default = true, help = "Green arrows on upgrades in bags, bank, vendors, quest rewards and the loot window." },
+	{
+		kind = "profile", label = "Arrow corner", key = "arrowCorner", options = { "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT" }, text = { TOPLEFT = "Top left", TOPRIGHT = "Top right", BOTTOMLEFT = "Bottom left" },
+		help = "Where the arrow sits on an item button. Move it if another addon's icon is there. Baganator places it itself (its Icons settings).",
+	},
+	{ kind = "profile", label = "Arrow size", key = "arrowSize", options = { "normal", "small" }, text = { normal = "Normal", small = "Small" }, help = "The upgrade arrow's size on item buttons." },
 	{ kind = "check", label = "Need/Greed advice on loot rolls", key = "rollAdvice", default = true, help = "Adds Need or Greed above the item name on loot roll windows. It never rolls for you." },
 	{ kind = "check", label = "Scan when the Auction House opens", key = "ahAuto", help = "Runs the Upgrades scan each time you open the AH, at most every 15 minutes." },
 	{ kind = "ignored", label = "Ignored items", help = "Items you hid with the eye icon in an upgrade's detail. Show lists them so you can restore them." },
@@ -82,28 +99,40 @@ ROWS[#ROWS + 1] = { kind = "check", label = "Show seasonal and event items", sou
 ROWS[#ROWS + 1] = { kind = "buttons" }
 CharSettings.ROWS = ROWS
 
-local box, actions, open, editing
+local box, actions, open, editing, confirming, popup
 
-local function multText(v) return string.format("%s%.1f", TIMES, v / 10) end
+-- name, stats, level the editor shows for specKey: the player's choice for it (StatWeights.Shown).
+local function shown(class, specKey)
+	local level = UnitLevel("player")
+	if ns.Secret(level) or ns.Secret(class) then return "default", NONE, nil end
 
-local get
+	local name, stats = ns.StatWeights.Shown(class, specKey, level, ns.db.prefs.solo)
+	return name, stats, level
+end
 
--- The effective weight: the profile's, after the level and solo modifiers, times the multiplier.
 local function weightHelp(data)
-	local level, _, class = UnitLevel("player"), UnitClass("player")
-	if ns.Secret(level) or ns.Secret(class) then return nil end
+	local _, class = UnitClass("player")
+	local name, stats, level = shown(class, data.specKey)
+	if not level then return nil end
 
-	local w = ns.Score.WeightsFor(class, data.specKey, level, ns.db.prefs.solo) or NONE
-	return string.format("%s: worth %.2f per point at level %d (%s)", data.label, w[data.stat] or 0, level, multText(get(data)))
+	local text = string.format("%s: %.2f per point", data.label, stats[data.stat] or 0)
+	if name ~= "default" then return text .. ". Your profile scores with these numbers at every level. Type 0 to 20; Enter saves." end
+
+	local lo, hi = ns.StatWeights.Bracket(class, data.specKey, level)
+	local span = lo and string.format("levels %d-%d", lo, hi) or "level 60"
+	local solo = ns.db.prefs.solo and ", with Extra survival's Stamina and armor" or ""
+	return string.format("%s at level %d. Default weights change with your level: these are the ones for %s%s. Copy them to a new profile to change them.", text, level, span, solo)
 end
 
 function CharSettings.EditorRows(class, specKey)
 	local spec = ns.Weights[class] and ns.Weights[class][specKey]
-	local out = { { kind = "section", label = "Stat weights" .. (spec and " \194\183 " .. spec.label or "") } }
-	for _, stat in ipairs(spec and ns.StatWeights.Keys(class, specKey) or NONE) do
-		out[#out + 1] = { kind = "stepper", label = STAT[stat] or stat, stat = stat, specKey = specKey, min = 0, max = 30, value = multText, help = weightHelp }
+	local out = { { kind = "section", label = "Stat weights" .. (spec and " \194\183 " .. spec.label or "") }, WEIGHTS_ROW }
+	local _, stats = shown(class, specKey)
+	for _, stat in ipairs(spec and ns.StatWeights.Keys(class, specKey, stats) or NONE) do
+		out[#out + 1] = { kind = "weight", label = STAT[stat] or stat, stat = stat, specKey = specKey, help = weightHelp }
 	end
-	out[#out + 1] = { kind = "editButtons" }
+	out[#out + 1] = { kind = "weightButtons" }
+	out[#out + 1] = { kind = confirming and "confirmDelete" or "editButtons" }
 	return out
 end
 
@@ -121,13 +150,9 @@ function CharSettings.Rows(ignored, showing)
 	return out
 end
 
-get = function(data)
+local function get(data)
 	local prefs = ns.db.prefs
-	if data.weights then return (ns.StatWeights.Store() or NONE).profile or ns.DEFAULT_WEIGHTS end
-	if data.stat then
-		local w = ns.StatWeights.Store() or NONE
-		return math.floor((((w.mult or NONE)[data.specKey] or NONE)[data.stat] or 1) * 10 + 0.5)
-	end
+	if data.weights then return ns.StatWeights.Using(ns.Spec.Current()) end
 	if data.source then
 		local v = (prefs.src or NONE)[data.source] or ((ns.DEFAULT_PREFS or NONE).src or NONE)[data.source]
 		if data.kind == "check" then return (v or "never") ~= "never" end
@@ -140,10 +165,16 @@ get = function(data)
 	return v
 end
 
--- The weights rows write through ns.StatWeights, which fires its own messages.
+local refill
+
+-- The weights row writes through ns.StatWeights, which fires its own messages; the editor's rows follow the choice.
 local function set(data, v)
-	if data.weights then return ns.StatWeights.SetProfile(v) end
-	if data.stat then return ns.StatWeights.SetMult(data.specKey, data.stat, v / 10) end
+	if data.weights then
+		ns.StatWeights.Use(ns.Spec.Current(), v)
+		confirming = false
+		if editing then refill() end
+		return
+	end
 	local prefs = ns.db.prefs
 	if data.source then
 		prefs.src[data.source] = data.kind == "check" and (v and "normal" or "never") or v
@@ -161,14 +192,14 @@ local function rows()
 end
 
 -- top: a view switch (editor in or out) starts at the top and moves the pad focus onto the new rows.
-local function refill(top)
+refill = function(top)
 	box:SetDataProvider(CreateDataProvider(rows()), top and ScrollBoxConstants.DiscardScrollPosition or ScrollBoxConstants.RetainScrollPosition)
-	if top and ns.Pad then ns.Pad.Refresh() end
+	if ns.Pad then ns.Pad.Refresh() end
 end
 
 local function openEditor()
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
-	editing = true
+	editing, confirming = true, false
 	refill(true)
 end
 
@@ -176,18 +207,143 @@ function CharSettings.Back()
 	if not editing then return false end
 
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
-	editing = false
+	editing, confirming = false, false
 	refill(true)
 	return true
 end
 
-local function resetWeights()
+local function player()
+	local _, class = UnitClass("player")
+	return class, ns.Spec.Current()
+end
+
+-- New (custom) or Copy to new profile (Default): the numbers shown now, as a new profile selected for this spec.
+local function newProfile()
+	local class, specKey = player()
+	local name, stats = shown(class, specKey)
+	if not (ns.Weights[class] and ns.Weights[class][specKey]) then return end
+
 	PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
-	ns.StatWeights.Reset()
+	ns.StatWeights.Create(name ~= "default" and name or ns.StatWeights.NewName(class, specKey), stats, specKey)
 	refill()
 end
 
-ns.On("EG_SPEC_CHANGED", function() if editing and box and box:IsVisible() then refill(true) end end)
+local function askDelete(yes)
+	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
+	confirming = yes
+	refill()
+end
+
+local function deleteProfile()
+	PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+	ns.StatWeights.Delete(ns.StatWeights.Using(ns.Spec.Current()))
+	confirming = false
+	refill()
+end
+
+ns.On("EG_SPEC_CHANGED", function()
+	confirming = false
+	if editing and box and box:IsVisible() then refill(true) end
+end)
+
+---------------------------------------------------------------------------------------------------------------------
+-- Import/Export box: our own frame on UIParent (the confirm box look of UI/CharDetail.lua), never a StaticPopup.
+
+local function button(parent, label, width, onClick)
+	local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+	b:SetSize(width, 22)
+	b:SetText(label)
+	b:SetScript("OnClick", onClick)
+	return b
+end
+
+local function doImport()
+	local name, skipped = ns.StatWeights.Import(popup.scroll:GetInputText(), ns.Spec.Current())
+	if not name then return popup.note:SetText(RED_FONT_COLOR:WrapTextInColorCode(skipped)) end
+
+	PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+	local extra = skipped > 0 and string.format(" (%d stat%s Gear Herald does not use skipped)", skipped, skipped == 1 and "" or "s") or ""
+	ns.log(string.format('imported the Pawn scale "%s"%s', name, extra))
+	popup:Hide()
+	if box then refill() end
+end
+
+local function buildPopup()
+	popup = CreateFrame("Frame", nil, UIParent, "NineSlicePanelTemplate")
+	popup:SetSize(380, 230)
+	popup:SetPoint("CENTER", 0, 80)
+	popup:SetFrameStrata("DIALOG")
+	popup:SetToplevel(true)
+	popup:SetClampedToScreen(true)
+	popup:EnableMouse(true)
+	popup:Hide()
+	if NineSliceUtil then NineSliceUtil.ApplyLayoutByName(popup, "TooltipDefaultLayout") end
+	local bg = popup:CreateTexture(nil, "BACKGROUND", nil, -8)
+	bg:SetPoint("TOPLEFT", 3, -3)
+	bg:SetPoint("BOTTOMRIGHT", -3, 3)
+	bg:SetColorTexture(0, 0, 0, 0.9)
+
+	popup.title = popup:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	popup.title:SetPoint("TOPLEFT", 12, -12)
+	popup.note = popup:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	popup.note:SetPoint("TOPLEFT", 12, -32)
+	popup.note:SetPoint("TOPRIGHT", -12, -32)
+	popup.note:SetJustifyH("LEFT")
+
+	local well = popup:CreateTexture(nil, "BACKGROUND")
+	well:SetPoint("TOPLEFT", 10, -50)
+	well:SetPoint("BOTTOMRIGHT", -10, 40)
+	well:SetColorTexture(1, 1, 1, 0.06)
+	popup.scroll = CreateFrame("Frame", nil, popup, "ScrollingEditBoxTemplate")
+	popup.scroll:SetPoint("TOPLEFT", well, "TOPLEFT", 4, -4)
+	popup.scroll:SetPoint("BOTTOMRIGHT", well, "BOTTOMRIGHT", -18, 4)
+	local bar = CreateFrame("EventFrame", nil, popup, "MinimalScrollBar")
+	bar:SetPoint("TOPLEFT", popup.scroll, "TOPRIGHT", 4, 0)
+	bar:SetPoint("BOTTOMLEFT", popup.scroll, "BOTTOMRIGHT", 4, 0)
+	ScrollUtil.RegisterScrollBoxWithScrollBar(popup.scroll.ScrollBox, bar)
+	popup.edit = popup.scroll:GetEditBox()
+	popup.edit:SetFontObject("ChatFontNormal")
+	popup.edit:HookScript("OnEscapePressed", function() popup:Hide() end)
+
+	popup.close = button(popup, CLOSE or "Close", 90, function() popup:Hide() end)
+	popup.close:SetPoint("BOTTOMRIGHT", -10, 10)
+	popup.ok = button(popup, "Import", 90, doImport)
+	popup.ok:SetPoint("RIGHT", popup.close, "LEFT", -6, 0)
+
+	popup.layer = {
+		owner = popup,
+		modal = true,
+		nodes = function()
+			local out = { { region = popup.scroll, key = "text", select = function() popup.edit:SetFocus() end } }
+			if popup.ok:IsShown() then out[#out + 1] = { region = popup.ok, key = "import" } end
+			out[#out + 1] = { region = popup.close, key = "close" }
+			return out
+		end,
+		keys = { PAD2 = function() popup:Hide() end },
+	}
+	popup:SetScript("OnShow", function(self) if ns.Pad then ns.Pad.Push(self.layer) end end)
+end
+
+function CharSettings.Popup() return popup end
+
+-- mode "export" shows the shown profile as a Pawn scale string, selected so Ctrl+C copies it; "import" takes one.
+local function openPopup(mode)
+	if not popup then buildPopup() end
+
+	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
+	local export = mode == "export"
+	local class, specKey = player()
+	local name, stats = shown(class, specKey)
+	popup.title:SetText(export and "Export \194\183 " .. name or "Import a Pawn scale")
+	popup.note:SetText(export and "Ctrl+C copies it. Pawn and Gear Herald can import it." or "Paste a Pawn scale string (Ctrl+V), then Import. It becomes a profile for this spec.")
+	popup.ok:SetShown(not export)
+	popup.scroll:SetText(export and ns.StatWeights.Export(name, stats) or "")
+	popup:Show()
+	popup.edit:SetFocus()
+	if export then popup.edit:HighlightText() end
+end
+
+ns.On("EG_COMBAT_START", function() if popup then popup:Hide() end end)
 
 local function toggleIgnored()
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
@@ -243,7 +399,7 @@ local init
 function CharSettings.PadStep(data, v, dir)
 	if not CYCLES[data.kind] then return math.max(data.min, math.min(data.max, v + dir)) end
 
-	local list = data.options or CYCLE
+	local list = type(data.options) == "function" and data.options() or data.options or CYCLE
 	local at = data.options and 1 or 2
 	for i, name in ipairs(list) do if name == v then at = i end end
 	return list[(at - 1 + dir) % #list + 1]
@@ -254,10 +410,7 @@ local function step(arrow)
 	local data = row.data
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
 	set(data, CharSettings.PadStep(data, get(data), arrow.dir))
-	if row.data ~= data then return end
-
-	init(row, data)
-	if data.stat then enter(arrow) end
+	if row.data == data then init(row, data) end
 end
 
 -- Dropdown arrow button (MenuTemplates' common-dropdown-c-button art), its icon greyed at the range end.
@@ -299,6 +452,37 @@ local function makeButton(row, label, help, onClick)
 	return b
 end
 
+-- A custom weight's edit box: a number in 0..MAX is saved (rounded to hundredths), anything else reverts; Escape reverts.
+local function commit(input)
+	local row = input:GetParent()
+	local data = row.data
+	local x = tonumber(input:GetText())
+	if not input.revert and data.kind == "weight" and x and x >= 0 and x <= ns.StatWeights.MAX then
+		ns.StatWeights.SetStat(ns.StatWeights.Using(data.specKey), data.stat, x)
+	end
+	input.revert = nil
+	init(row, data)
+end
+
+local function makeInput(row)
+	local input = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
+	input:SetSize(56, 20)
+	input:SetPoint("RIGHT", -12, 0)
+	input:SetAutoFocus(false)
+	input:SetMaxLetters(6)
+	input:SetJustifyH("RIGHT")
+	input.row = row
+	input:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+	input:SetScript("OnEscapePressed", function(self)
+		self.revert = true
+		self:ClearFocus()
+	end)
+	input:SetScript("OnEditFocusLost", commit)
+	input:SetScript("OnEnter", enter)
+	input:SetScript("OnLeave", leave)
+	return input
+end
+
 -- One frame kind for every row (the pool mixes them while scrolling); each init shows only its own parts.
 local function build(row)
 	row:EnableMouse(true)
@@ -315,6 +499,7 @@ local function build(row)
 	row.next:SetPoint("RIGHT", -8, 0)
 	row.value = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	row.value:SetWidth(96)
+	row.value:SetWordWrap(false)
 	row.value:SetJustifyH("CENTER")
 	row.value:SetPoint("RIGHT", row.next, "LEFT", 0, 0)
 	row.prev = makeArrow(row, -1)
@@ -334,8 +519,6 @@ local function build(row)
 	row.tour:SetPoint("LEFT", 10, 0)
 	row.defaults = makeButton(row, "Defaults", "Puts every setting back to its default.", defaults)
 	row.defaults:SetPoint("LEFT", row.tour, "RIGHT", 6, 0)
-	row.done = makeButton(row, DONE or "Done", "Back to the upgrade list.", function() actions.done() end)
-	row.done:SetPoint("RIGHT", -8, 0)
 	row.show = makeButton(row, "Show", nil, toggleIgnored)
 	row.show:SetPoint("RIGHT", -8, 0)
 	row.restore = makeButton(row, "Restore", nil, restore)
@@ -350,29 +533,67 @@ local function build(row)
 	row.all:SetPoint("RIGHT", -8, 0)
 	row.edit = makeButton(row, "Edit", "Change how much each stat counts for your spec.", openEditor)
 	row.edit:SetPoint("RIGHT", -8, 0)
-	row.reset = makeButton(row, RESET or "Reset", "Puts every stat back to " .. multText(10) .. " and the profile you started from.", resetWeights)
-	row.reset:SetPoint("LEFT", 10, 0)
 	row.back = makeButton(row, BACK or "Back", "Back to the settings.", CharSettings.Back)
 	row.back:SetPoint("RIGHT", -8, 0)
+
+	row.number = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	row.number:SetPoint("RIGHT", -16, 0)
+	row.input = makeInput(row)
+	row.new = makeButton(row, "New", nil, newProfile)
+	row.new:SetPoint("LEFT", 10, 0)
+	row.import = makeButton(row, "Import", "Paste a Pawn scale string to add it as a profile for this spec.", function() openPopup("import") end)
+	row.import:SetWidth(80)
+	row.import:SetPoint("LEFT", row.new, "RIGHT", 6, 0)
+	row.export = makeButton(row, "Export", "Shows this profile as a Pawn scale string to copy and share.", function() openPopup("export") end)
+	row.export:SetWidth(80)
+	row.export:SetPoint("LEFT", row.import, "RIGHT", 6, 0)
+	row.delete = makeButton(row, DELETE or "Delete", "Deletes this profile for all your characters. Specs that used it go back to Default.", function() askDelete(true) end)
+	row.delete:SetPoint("LEFT", 10, 0)
+	row.no = makeButton(row, CANCEL or "Cancel", nil, function() askDelete(false) end)
+	row.no:SetWidth(80)
+	row.no:SetPoint("RIGHT", -8, 0)
+	row.yes = makeButton(row, DELETE or "Delete", nil, deleteProfile)
+	row.yes:SetWidth(80)
+	row.yes:SetPoint("RIGHT", row.no, "LEFT", -6, 0)
 end
 
 init = function(row, data)
 	if not row.band then build(row) end
+	-- A recycled row saves what was typed for its old stat first.
+	if row.input:HasFocus() then row.input:ClearFocus() end
 	row.data = data
 	local kind = data.kind
 	local stepped = kind == "stepper" or CYCLES[kind]
+	local weight, custom = kind == "weight", ns.StatWeights.Using(ns.Spec.Current()) ~= "default"
 	row.band:SetShown(kind == "section")
 	row.heading:SetShown(kind == "section")
 	row.heading:SetText(data.label or "")
-	row.label:SetShown(stepped or kind == "check" or kind == "ignored" or kind == "edit")
-	row.label:SetText(data.label or "")
+	row.label:SetShown(stepped or kind == "check" or kind == "ignored" or kind == "edit" or weight or kind == "confirmDelete")
+	row.label:SetText(kind == "confirmDelete" and "Delete this profile?" or data.label or "")
 	row.show:SetShown(kind == "ignored")
 	row.restore:SetShown(kind == "restore")
 	row.item:SetShown(kind == "restore")
 	row.all:SetShown(kind == "restoreAll")
 	row.edit:SetShown(kind == "edit")
-	row.reset:SetShown(kind == "editButtons")
 	row.back:SetShown(kind == "editButtons")
+	row.delete:SetShown(kind == "editButtons" and custom)
+	row.yes:SetShown(kind == "confirmDelete")
+	row.no:SetShown(kind == "confirmDelete")
+	row.new:SetShown(kind == "weightButtons")
+	row.new:SetText(custom and "New" or "Copy to new profile")
+	row.new:SetWidth(custom and 80 or 140)
+	row.new.help = custom and "A copy of this profile, for this spec." or "A profile of your own with these numbers, for this spec; you can then change each one."
+	row.import:SetShown(kind == "weightButtons")
+	row.export:SetShown(kind == "weightButtons" and custom)
+	row.number:SetShown(weight and not custom)
+	row.input:SetShown(weight and custom)
+	if weight then
+		local _, class = UnitClass("player")
+		local _, stats = shown(class, data.specKey)
+		local text = string.format("%.2f", stats[data.stat] or 0)
+		row.number:SetText(text)
+		row.input:SetText(text)
+	end
 	if kind == "ignored" then
 		local n = 0
 		for _ in pairs(ns.Suggest.Ignored()) do n = n + 1 end
@@ -387,7 +608,6 @@ init = function(row, data)
 	row.check:SetShown(kind == "check")
 	row.tour:SetShown(kind == "buttons")
 	row.defaults:SetShown(kind == "buttons" and ns.DEFAULT_PREFS ~= nil)
-	row.done:SetShown(kind == "buttons")
 	if kind == "check" then row.check:SetChecked(get(data) == true) end
 	if not stepped then return end
 
@@ -407,7 +627,10 @@ function CharSettings.Build(host, handlers)
 	actions = handlers
 	box = ns.CharPage.ScrollList(host, function(_, data) return HEIGHT[data.kind] end, function(factory) factory("Frame", init) end)
 	host:SetScript("OnShow", function() refill() end)
-	host:SetScript("OnHide", function() editing = false end)
+	host:SetScript("OnHide", function()
+		editing, confirming = false, false
+		if popup then popup:Hide() end
+	end)
 	refill()
 end
 
@@ -442,11 +665,14 @@ function CharSettings.PadNodes()
 			add(row, key, restoreAll)
 		elseif kind == "edit" then
 			add(row, key, openEditor)
-		elseif kind == "editButtons" then
-			add(row.reset, "weights:reset")
-			add(row.back, "weights:back")
+		elseif kind == "weight" then
+			add(row, key, function() if row.input:IsShown() then row.input:SetFocus() end end).noSide = true
+		elseif kind == "weightButtons" or kind == "editButtons" or kind == "confirmDelete" then
+			for _, name in ipairs({ "new", "import", "export", "delete", "back", "yes", "no" }) do
+				if row[name]:IsShown() then add(row[name], "weights:" .. name) end
+			end
 		elseif kind == "buttons" then
-			for _, name in ipairs({ "tour", "defaults", "done" }) do add(row[name], name) end
+			for _, name in ipairs({ "tour", "defaults" }) do add(row[name], name) end
 		end
 	end)
 	return out

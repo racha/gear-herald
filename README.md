@@ -14,11 +14,11 @@ Press **C** and open the Gear Herald tab in the Character window. Every slot lis
 
 - **Upgrades per slot** for your level and spec. Switch spec with the spec chip.
 - **How to get it:** quest chains step by step, dungeon drops with the dungeon, entrance and level range, vendors, crafting and the Auction House.
-- **Effort rating** for every source. In Settings, set Prefer, Normal, Avoid or Never for quests, dungeons, raids, PvP, crafting and more.
-- **Track up to 5 items** with Get Item. Their steps tick off as you go, and you get an alert when you enter a zone where one can be got.
+- **Effort rating** for every source. In Settings, set Prefer, Normal, Avoid or Never for quests, dungeons, raids, PvP, crafting and more. Upgrades are listed biggest gain first.
+- **Track as many items as you like** with Get Item, separately for each spec. Their steps tick off as you go, and you get an alert when you enter a zone where one can be got.
 - **Tooltips** say when an item is an upgrade and by how much.
 - **Green arrows** on upgrades in your bags, bank, quest rewards, vendors, loot and the Auction House.
-- **Slots falling behind** get a red level mark in the Character window.
+- **Slots falling behind** are marked on the Gear Herald page; turn on level marks for the Character window slots in Settings.
 - **Need/Greed advice** on group loot rolls. It never rolls for you.
 - **Best enchant** for your level on your worn items' tooltips.
 - **Auction House Upgrades tab:** scans for upgrades in every slot, cheapest first. Optionally scans each time the Auction House opens.
@@ -27,7 +27,7 @@ Press **C** and open the Gear Herald tab in the Character window. Every slot lis
 - **Ignore** an item with the eye icon in its detail; restore it from Settings.
 - **Controller support** for the Gamepad UI: R1 from the last Character tab, the D-pad, A/B/X/Y and the right stick.
 - **Only this zone:** shows what you can get where you are, or what drops in the dungeon you're in.
-- **Stat weights:** a Default set tuned against six gear guides and sims, or edit your own for your spec.
+- **Stat weights:** a Default set tuned against six gear guides and sims, or your own profiles with real numbers. Import and export them as Pawn strings, and pick one per spec.
 
 ## Why Gear Herald
 
@@ -38,10 +38,26 @@ Press **C** and open the Gear Herald tab in the Character window. Every slot lis
 
 ## How it's tested
 
+![Over a billion simulated fights](media/10-billion-fights.jpg)
+
+| | |
+|---|---|
+| Simulated fights | **over 1 billion** |
+| Simulated combat | **over 700 years** (6+ million hours) |
+| Gear simulations | **125,163**, 20 damage specs, levels 30 · 40 · 50 · 60 |
+| AI tokens of analysis and review | **~3 billion** |
+| Compute | **~100 CPU hours** |
+
+![Years of combat per class](media/11-years-per-class.jpg)
+
+![What went into 1.1](media/12-what-went-into-it.jpg)
+
 Gear Herald's picks are checked from several sides, not taken from one hand-made list:
 
 - **Against the game client.** Item stats, levels and suffixes come from the Forever client's own tables, and all 19,047 item ids were read back in game to confirm what the client really returns.
-- **Against guides and sims.** The Default stat weights were fitted against six gear guides and simulators. A locked set of 500 cases, where a simulation's best item is also in the top 3 of at least four other sources, runs before every release: Gear Herald has that item in its own top 3 for 488 of them.
+- **Against combat simulations: over a billion simulated fights.** 125,163 gear simulations ran in a patched wowsims engine at levels 30, 40, 50 and 60 for 20 damage specs: 574 million fights in the final data, over 700 years of simulated combat across all runs. Mana classes are scored on kills per hour over a whole levelling cycle (fight, rest, drink), not a target dummy. Each level setup was first checked against SimGear's stat order, and a pick only counts when it wins clearly and stays on top under faster and slower levelling.
+- **Weights learned from the sims, checked on cases they never saw.** Stat weights are fitted to those results and only kept for a spec when they do better on a frozen 20% of cases, on a level they weren't trained on, and on level-60 slots left out one at a time. Where no sim exists (tanks, healers, below level 30) the detail pane says "Estimated".
+- **A locked test set of 500 cases** taken from the simulations and checked blind by an AI judge runs before every release.
 - **Against an AI judge.** About 1,000 random characters (class, spec, level and worn gear) each got 6–7 candidates for one slot: our top 3, random items near their level and a wrong-armor trap. An AI judged them blind, every disagreement was reviewed a second time, and the real bugs it found were fixed: caster weapon stats, damage versus healing spell power, proc rates, hunter and bear attack power.
 - **AI only where a formula can't reach.** Procs and "Use:" effects have no simple stat value, so an AI estimated them per spec for about 450 items. Those numbers show "est." in game, so you always know which ones are estimates.
 - **Automated tests** cover every part of the addon, and a release can't ship when they fail.
@@ -68,7 +84,7 @@ Gear Herald's picks are checked from several sides, not taken from one hand-made
 
 1. Press **C**, then click the **Gear Herald** tab (the last tab on the right). On a controller, press **R1** from the last tab.
 2. Click an upgrade to see why it's better and how to get it.
-3. Press **Get Item** to track it. The Track button lists your tracked items and their steps.
+3. Press **Get Item** to track it. The Tracking tab lists your tracked items and their steps.
 4. `/gh help` lists the chat commands; `/gh tour` replays the tour.
 
 ## Install
@@ -77,13 +93,13 @@ Get it from CurseForge, or download the zip from Releases and unzip it into `Wor
 
 ## FAQ
 
-**Why isn't an item listed?** It may be above your max effort, from a source set to Never, outside your zone with Only this zone on, past the per-slot limit, on a quest far above your level (shown when you get close), or ignored (restore it in Settings).
+**Why isn't an item listed?** It may be above your max effort, from a source set to Never, outside your zone with Only this zone on, past the per-slot limit, on a quest chain that needs a higher level than yours, or ignored (restore it in Settings).
 
 **How is my spec picked?** From your talents. Change it with the spec chip.
 
 **What does "est." mean?** The item has a special effect that can't be scored by formula, so its value is an AI estimate.
 
-**What is effort?** How hard an item is to get, from Easy (in your bags, a vendor, the Auction House) to Hard (a raid). Max effort and Prefer, Normal, Avoid or Never in Settings decide what you see.
+**What is effort?** How hard an item is to get, from Easy (in your bags, a vendor, the Auction House) to Hard (a raid). Max effort and Never in Settings decide what you see; Prefer and Avoid break ties between upgrades of the same size.
 
 **I use a bag addon.** Arrows show on Blizzard's bags only for now; tooltips work everywhere.
 

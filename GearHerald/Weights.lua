@@ -1,25 +1,30 @@
 -- Gear Herald stat weights and stat rules, from docs/scoring-research.md (2026-11-19).
 --   ns.Weights[CLASS][specKey] = { label, role = "melee"|"ranged"|"caster"|"healer"|"tank", hit = "melee"|"spell",
 --     max = { [statKey] = EP per point at 60; dps = melee weapon DPS, rdps = ranged weapon DPS }, twoHand = "yes"|"no"|
---     "either", offhand = "shield"|"weapon"|"held"|"any", dw = dual wield (from the class level in Score.lua DUAL_WIELD), slow = slow 2H bonus,
---     dagger = main-hand dagger bonus, wlock = warlock spirit floor }
+--     "either", offhand = "shield"|"weapon"|"held"|"any", dw = dual wield (from the class level in Score.lua DUAL_WIELD), slow = main-hand speed scaling,
+--     dagger = main-hand dagger bonus, wlock = warlock spirit floor, spiInt = Spirit at most this share of Int }
 --   ns.Ratings      rating per 1% (defense: per skill point) at every level.
 --   ns.Caps         hit % against same-level mobs (leveling) and a level 63 boss (max); expertise %; defense skill
 --                   over 300 for tanks; DW white-hit % (counted at DW_HIT_SHARE past the single-weapon cap).
 --   ns.LevelMods    the doc's one leveling table, applied to max below 60 (Weights.Resolve in Score.lua).
 --   ns.SoloMods     added in solo mode below 60.
---   ns.ArmorSteps   value factor per armor step below the class's heaviest wearable type, by role (Score.ArmorFactor).
+--   ns.ArmorSteps   value factor per armor step below the class's heaviest wearable type, by role (Score.ArmorFactor;
+--                   melee only in solo mode).
 --   ns.Fx           effect scoring constants (Score.Fx): assumed proc rate, EP per DPS / HPS, trigger events per minute
 --                   by role, creature-type and condition shares, weapon-skill EP, confidence floor and the per-item cap.
 --   ns.SchoolShare  [CLASS][specKey] = { [school] = share of w.sp a one-school spell damage point (sp_<school>) is
 --                   worth; under40 = share of every other school below level 40 }.
 --   ns.WeightProfiles  { easygear = ns.Weights, leveling = ns.WeightsLeveling's fitted brackets (Data/WeightsLeveling.lua,
 --                   tools/weightfit) over Gear Herald's specs }; a spec may carry brackets, fitted ones are in-use weights.
---   ns.StatWeights  the profile layer: Get(class, specKey, level, profile) -> stats (bracket or max), fitted;
---                   For(weights, specKey) -> base profile, mult? of a ns.Char().weights store; Keys(class, specKey) -> the
---                   editor's stat keys; Store(); SetProfile(name), SetMult(specKey, stat, x), Reset() write the player's
---                   store and fire EG_WEIGHTS_CHANGED then EG_PREFS_CHANGED. PROFILES (the player's choices: leveling, shown
---                   as Default, and custom), BASES (easygear stays one for the tools and specs), MULT_MAX.
+--   ns.StatWeights  the profile layer. Default is the ns.DEFAULT_WEIGHTS base (fitted brackets, level modifiers, floors);
+--                   a custom profile is account-wide (db.profiles[name].stats, 0..MAX) and scores as written; each spec of
+--                   a character picks one (ns.Char().weights.use). Get(class, specKey, level, profile) -> stats, fitted;
+--                   Bracket(class, specKey, level) -> lo, hi; Store(); Using(specKey, weights?) -> "default" | name;
+--                   Choices(); For(weights, specKey) -> base, mult?, stats?; Keys(class, specKey, extra?) -> the editor's
+--                   stat keys; Shown(class, specKey, level, solo) -> name, stats; NewName(class, specKey); FreeName(name).
+--                   Use(specKey, name), Create(name, stats, specKey) -> name, SetStat(name, stat, x), Delete(name),
+--                   Adopt() (1.0.x multipliers, on login) and the tools' SetProfile(base) fire EG_WEIGHTS_CHANGED then
+--                   EG_PREFS_CHANGED. Export(name, stats) -> Pawn scale string; Import(text, specKey) -> name, skipped | nil, why.
 --
 -- Build 2 numbers, each with the GearQuest benchmark line it fixes (tools/gqbench, 653 class/spec/level/slot cases):
 --   ArmorSteps melee 1/.9/.78/.62, tank 1/.8/.6/.4, ranged 1/.95/.85, caster and healer 1/.97/.94/.9: "Paladins get
@@ -30,6 +35,11 @@
 --   Hunter rdps bm 5.5, mm 6, sv 5 (was 4/4.5/3.5): 1 DPS = 14 RAP at about .4 per RAP; ranged slot agreement.
 --   LevelMods sta .35, hp5 .15 (tanks .3), armor .03 (tanks .06) as floors below 60: "HP5 unweighted, stamina near
 --     zero". Tanks keep their own sta 1.
+-- Sim truth (validated wowsims cells, 2026-12-04):
+--   The sta, hp5 and armor floors hold for dps roles only with Extra survival (solo): the dps sims give them no value
+--     (sub rogue took Stamina at .35 over a fitted .088). armorTie .002 instead, so a white chest still fills an empty
+--     slot (shadow 3); it moves no sim cell.
+--   Melee ArmorSteps only with Extra survival: plate arms, fury and ret took leather and cloth in the sims.
 -- AI data test (tools/aitest rulings, area weights):
 --   Hunter ap = rap: generic attack power raises ranged attack power too (k0092, k0506, k0740).
 --   Feral bear ap .4 (half of str, as 1 str = 2 AP in forms): worn AP was ignored (k0388).
@@ -38,6 +48,12 @@
 --     items count their damage part as healing until that stat gets its own key (build-data.lua, Score.lua).
 --   Ret sp .3 (was the TBC-style 1.6): spell damage is minor for Classic ret; caster rings ranked first (k0751).
 --   Prot paladin int .75, mp5 .6: leveling prot paladins are mana-bound (k0526); int is x.4 below 60.
+-- Tank and healer audit (2026-12-03):
+--   Tank dodge, parry and def at 60 at least their 55-59 fit: avoidance fell to 0 at 60 (prot warrior's neck was Onyxia
+--     Tooth Pendant, agi/crit/hit). Bear armor .16 as at 55-59: Forever's bear forms still multiply armor (wowsims-forever
+--     talents_feral_combat.go, BearFormTriggered effect 2).
+--   Healer armor floor .015 below 60 (half the .03): a plain armor shield (4129) beat +15 healing shields at 30-36.
+--   Paladin and shaman healer spiInt .5: they get little regen from Spirit while casting.
 --
 -- The in-game probe (levels 1 and 25) found every ns.Ratings value flat at every level, settling doc items 1 and 2.
 -- Still unverified for Forever (doc section 6; the fallback is what these tables hold):
@@ -54,7 +70,7 @@ ns.Caps = { leveling = { melee = 5, spell = 4, dw = 24 }, max = { melee = 8, spe
 ns.DW_HIT_SHARE, ns.PARRY_EXPERTISE_SHARE = 0.4, 0.4
 ns.LevelMods = {
 	mult = { hit = 0.6, expertise = 0.3, haste = 0.5, crit = 0.8, dps = 1.25, rdps = 1.25 }, physical = { sp = 0.15, heal = 0, int = 0.4 },
-	sta = 0.35, hp5 = 0.15, tankHp5 = 0.3, armor = 0.03, tankArmor = 0.06, casterInt = 0.6, casterSpi = 0.35, warlockSpi = 0.4,
+	sta = 0.35, hp5 = 0.15, tankHp5 = 0.3, armor = 0.03, tankArmor = 0.06, healerArmor = 0.015, armorTie = 0.002, casterInt = 0.6, casterSpi = 0.35, warlockSpi = 0.4,
 	healer = { int = 0.9, spi = 0.6, mp5 = 0.5, crit = 0.3 },
 }
 ns.SoloMods = { sta = 0.15, casterInt = 0.15, casterSpi = 0.15, casterMp5 = 0.15, armor = 0.01 }
@@ -88,7 +104,7 @@ local function spec(label, role, max, o)
 	return {
 		label = label, role = role, max = max, hit = (role == "caster" or role == "healer") and "spell" or "melee",
 		twoHand = o.twoHand or "either", offhand = o.offhand or "any", dw = o.dw == true, slow = o.slow == true,
-		dagger = o.dagger == true, wlock = o.wlock == true, tank = role == "tank",
+		dagger = o.dagger == true, wlock = o.wlock == true, tank = role == "tank", spiInt = o.spiInt,
 	}
 end
 
@@ -96,11 +112,11 @@ ns.Weights = {
 	WARRIOR = {
 		arms = spec("Arms", "melee", { str = 1, hit = 1.1, crit = 1, expertise = 1, agi = 0.8, haste = 0.8, ap = 0.45, sta = 0.1, dps = 5 }, { twoHand = "yes", slow = true }),
 		fury = spec("Fury", "melee", { str = 1, hit = 1.1, expertise = 1.1, crit = 1, haste = 0.8, agi = 0.8, ap = 0.45, sta = 0.1, dps = 5 }, { offhand = "weapon", dw = true, slow = true }),
-		prot = spec("Protection", "tank", { sta = 1, str = 0.6, expertise = 1.5, hit = 0.8, crit = 0.5, agi = 0.4, block = 0.3, def = 0.3, blockvalue = 0.15, armor = 0.02, dps = 1 }, { twoHand = "no", offhand = "shield" }),
+		prot = spec("Protection", "tank", { sta = 1, str = 0.6, expertise = 1.5, hit = 0.8, crit = 0.5, agi = 0.4, block = 0.3, def = 0.6, dodge = 0.563, parry = 0.2, blockvalue = 0.15, armor = 0.02, dps = 1 }, { twoHand = "no", offhand = "shield" }),
 	},
 	PALADIN = {
-		holy = spec("Holy", "healer", { sp = 1, heal = 1, int = 0.9, crit = 0.6, mp5 = 0.5, spi = 0.4, haste = 0.2, sta = 0.1 }),
-		prot = spec("Protection", "tank", { sta = 1, str = 0.6, expertise = 1.5, block = 0.8, int = 0.75, mp5 = 0.6, sp = 0.5, crit = 0.4, agi = 0.4, hit = 0.4, def = 0.2, blockvalue = 0.15, armor = 0.02, dps = 1 }, { twoHand = "no", offhand = "shield" }),
+		holy = spec("Holy", "healer", { sp = 1, heal = 1, int = 0.9, crit = 0.6, mp5 = 0.5, spi = 0.4, haste = 0.2, sta = 0.1 }, { spiInt = 0.5 }),
+		prot = spec("Protection", "tank", { sta = 1, str = 0.6, expertise = 1.5, block = 0.8, int = 0.75, mp5 = 0.6, sp = 0.5, crit = 0.4, agi = 0.4, hit = 0.4, def = 0.3, dodge = 0.2, parry = 0.225, blockvalue = 0.15, armor = 0.02, dps = 1 }, { twoHand = "no", offhand = "shield" }),
 		ret = spec("Retribution", "melee", { str = 1, sp = 0.3, expertise = 1.8, crit = 1, int = 0.9, haste = 0.9, agi = 0.7, hit = 1.1, ap = 0.4, sta = 0.1, dps = 5 }, { twoHand = "yes", slow = true }),
 	},
 	HUNTER = {
@@ -121,7 +137,7 @@ ns.Weights = {
 	SHAMAN = {
 		ele = spec("Elemental", "caster", { sp = 1, hit = 1.3, haste = 0.95, crit = 0.7, int = 0.2, mp5 = 0.1 }),
 		enh = spec("Enhancement", "melee", { str = 1, haste = 1, expertise = 1.8, hit = 1, int = 0.9, crit = 0.85, agi = 0.65, sp = 0.6, ap = 0.45, dps = 5 }, { offhand = "shield", slow = true }),
-		resto = spec("Restoration", "healer", { sp = 1, heal = 1, int = 0.8, crit = 0.7, mp5 = 0.5, spi = 0.4, sta = 0.1 }),
+		resto = spec("Restoration", "healer", { sp = 1, heal = 1, int = 0.8, crit = 0.7, mp5 = 0.5, spi = 0.4, sta = 0.1 }, { spiInt = 0.5 }),
 	},
 	MAGE = {
 		arcane = spec("Arcane", "caster", { sp = 1, hit = 1.8, int = 1, crit = 0.8, haste = 0.65, mp5 = 0.4, spi = 0.25 }, { offhand = "held" }),
@@ -137,7 +153,7 @@ ns.Weights = {
 	DRUID = {
 		balance = spec("Balance", "caster", { sp = 1, hit = 1.1, haste = 0.85, crit = 0.65, int = 0.3, mp5 = 0.15 }, { offhand = "held" }),
 		feralcat = spec("Feral (cat)", "melee", { agi = 1, str = 0.9, crit = 0.8, hit = 0.7, expertise = 0.65, haste = 0.55, ap = 0.35 }),
-		feralbear = spec("Feral (bear)", "tank", { sta = 1, str = 0.8, agi = 0.6, ap = 0.4, expertise = 2, hit = 1.2, crit = 0.6, armor = 0.03, def = 0 }),
+		feralbear = spec("Feral (bear)", "tank", { sta = 1, str = 0.8, agi = 0.6, ap = 0.4, expertise = 2, hit = 1.2, crit = 0.6, dodge = 0.6, def = 0.3, armor = 0.16 }),
 		resto = spec("Restoration", "healer", { sp = 1, heal = 1, int = 0.85, spi = 0.6, mp5 = 0.5, crit = 0.4, haste = 0.2, sta = 0.1 }, { offhand = "held" }),
 	},
 }
@@ -167,11 +183,11 @@ local StatWeights = {}
 ns.StatWeights = StatWeights
 
 local EMPTY = {}
-StatWeights.PROFILES = { "leveling", "custom" }
 StatWeights.BASES = { easygear = true, leveling = true }
--- What a missing or unknown store value scores with, and what custom builds on by default.
+-- What a missing or unknown base scores with.
 local DEFAULT = "leveling"
-StatWeights.MULT_MAX = 3
+-- A custom weight's range; the editor and import round to hundredths.
+StatWeights.MAX = 20
 -- The editor's row order; a stat outside it follows, sorted.
 local ORDER = { "str", "agi", "sta", "int", "spi", "ap", "rap", "sp", "heal", "hit", "crit", "haste", "expertise", "def", "dodge", "parry",
 	"block", "blockvalue", "mp5", "hp5", "armor", "dps", "rdps", "wand" }
@@ -193,8 +209,46 @@ function StatWeights.Get(class, specKey, level, profile)
 	return s.max, false
 end
 
--- profile, mult for a character's weights store: a custom store scores with its base and that spec's multipliers.
+-- lo, hi: the levels of Default's bracket that holds level; nil past the brackets (the level 60 table).
+function StatWeights.Bracket(class, specKey, level)
+	local s, lo = specOf(ns.DEFAULT_WEIGHTS or DEFAULT, class, specKey), 1
+	for _, b in ipairs(s and s.brackets or EMPTY) do
+		if level <= b.upTo then return lo, b.upTo end
+		lo = b.upTo + 1
+	end
+end
+
+local function profiles() return ns.db and ns.db.profiles or EMPTY end
+
+-- The player's weights store (ns.Char().weights); nil before the db or with a secret name.
+function StatWeights.Store()
+	local char = ns.db and ns.Char and ns.Char()
+	return char and char.weights
+end
+
+-- "default" or the saved profile a store (default the player's) uses for specKey; a name no longer saved reads as default.
+function StatWeights.Using(specKey, weights)
+	weights = weights or StatWeights.Store()
+	local name = weights and weights.use and weights.use[specKey]
+	return name and profiles()[name] and name or "default"
+end
+
+-- "default", then every saved profile name, sorted: the Stat weights row's choices.
+function StatWeights.Choices()
+	local out = {}
+	for name in pairs(profiles()) do out[#out + 1] = name end
+	table.sort(out)
+	table.insert(out, 1, "default")
+	return out
+end
+
+-- base, mult?, stats? for a weights store: stats is the custom profile it uses for specKey (scored as written); else
+-- Default's base. A store passed by code may name its base (profile = "easygear" for the tools and specs) or carry a
+-- 1.0.x custom base with multipliers (profile = "custom", base, mult = { [specKey] = { [stat] = x } }).
 function StatWeights.For(weights, specKey)
+	local name = StatWeights.Using(specKey, weights or EMPTY)
+	if name ~= "default" then return nil, nil, profiles()[name].stats end
+
 	local profile = weights and weights.profile or ns.DEFAULT_WEIGHTS or DEFAULT
 	if profile ~= "custom" then return StatWeights.BASES[profile] and profile or DEFAULT, nil end
 
@@ -202,8 +256,8 @@ function StatWeights.For(weights, specKey)
 	return StatWeights.BASES[base] and base or DEFAULT, mult and next(mult) and mult or nil
 end
 
--- The stats a spec uses (non-zero in any profile or bracket), plus wand DPS for casters and healers, in ORDER.
-function StatWeights.Keys(class, specKey)
+-- The stats a spec uses (non-zero in any profile or bracket, or in extra), plus wand DPS for casters and healers, in ORDER.
+function StatWeights.Keys(class, specKey, extra)
 	local seen, out = {}, {}
 	local function add(stats)
 		for k, v in pairs(stats or EMPTY) do
@@ -215,6 +269,7 @@ function StatWeights.Keys(class, specKey)
 		add(s.max)
 		for _, b in ipairs(s.brackets or EMPTY) do add(b.stats) end
 	end
+	add(extra)
 	local role = (specOf("easygear", class, specKey) or EMPTY).role
 	if (role == "caster" or role == "healer") and not seen.wand then out[#out + 1] = "wand" end
 	table.sort(out, function(a, b)
@@ -225,10 +280,18 @@ function StatWeights.Keys(class, specKey)
 	return out
 end
 
--- The player's weights store (ns.Char().weights); nil before the db or with a secret name.
-function StatWeights.Store()
-	local char = ns.db and ns.Char and ns.Char()
-	return char and char.weights
+-- name, stats the player's store scores specKey with at level: a custom profile as written, or Default's resolved
+-- weights (bracket, level modifiers, solo).
+function StatWeights.Shown(class, specKey, level, solo)
+	local name = StatWeights.Using(specKey)
+	if name ~= "default" then return name, profiles()[name].stats end
+	return name, ns.Score.WeightsFor(class, specKey, level, solo, EMPTY) or EMPTY
+end
+
+-- "Paladin Retribution custom": the name a copy of Default starts from.
+function StatWeights.NewName(class, specKey)
+	local spec = ns.Weights[class] and ns.Weights[class][specKey]
+	return class:sub(1, 1) .. class:sub(2):lower() .. " " .. (spec and spec.label or specKey) .. " custom"
 end
 
 local function changed()
@@ -236,37 +299,147 @@ local function changed()
 	ns.Fire("EG_PREFS_CHANGED")
 end
 
-local function baseOf(name) return StatWeights.BASES[name] and name or nil end
+local function round(x)
+	x = x == x and x or 0
+	return math.floor(math.max(0, math.min(StatWeights.MAX, x)) * 100 + 0.5) / 100
+end
 
--- Switching to custom keeps the profile left as its base; leaving custom keeps the multipliers for next time.
+-- name made valid (ns.ProfileName) and free: " 2", " 3" ... added while it is taken. nil for an empty name.
+function StatWeights.FreeName(name)
+	name = ns.ProfileName(name)
+	if not name then return nil end
+
+	local taken, out, n = profiles(), name, 1
+	while taken[out] do
+		n = n + 1
+		local suffix = " " .. n
+		out = ns.ProfileName(name, #suffix) .. suffix
+	end
+	return out
+end
+
+-- Selects "default" or a saved profile for specKey in the player's store.
+function StatWeights.Use(specKey, name)
+	local w = StatWeights.Store()
+	if not w or not (name == "default" or profiles()[name]) or StatWeights.Using(specKey) == name then return end
+
+	w.use[specKey] = name ~= "default" and name or nil
+	changed()
+end
+
+-- Saves a copy of stats (numbers only, rounded into 0..MAX) as a new profile under a free form of name and selects it
+-- for specKey. The saved name, or nil without a db or a name.
+function StatWeights.Create(name, stats, specKey)
+	local db, w = ns.db, StatWeights.Store()
+	name = StatWeights.FreeName(name)
+	if not (db and name) then return nil end
+
+	local copy = {}
+	for stat, x in pairs(stats or EMPTY) do if type(stat) == "string" and type(x) == "number" then copy[stat] = round(x) end end
+	db.profiles[name] = { stats = copy }
+	if w and specKey then w.use[specKey] = name end
+	changed()
+	return name
+end
+
+-- x rounded into 0..MAX; a name that is not saved or a non-number does nothing.
+function StatWeights.SetStat(name, stat, x)
+	local p = profiles()[name]
+	if not p or type(x) ~= "number" then return end
+
+	p.stats[stat] = round(x)
+	changed()
+end
+
+-- Deletes a saved profile for the account; every character's spec that used it goes back to Default.
+function StatWeights.Delete(name)
+	local db = ns.db
+	if not (db and db.profiles[name]) then return end
+
+	db.profiles[name] = nil
+	for _, char in pairs(db.chars) do
+		local use = char.weights and char.weights.use or EMPTY
+		for specKey, n in pairs(use) do if n == name then use[specKey] = nil end end
+	end
+	changed()
+end
+
+-- 1.0.x custom multipliers (weights.profile = "custom", mult = { [specKey] = { [stat] = x } }) become one profile per spec,
+-- NewName's "<Class> <Spec> custom", holding Default's weights at this level times the multipliers, selected for that
+-- spec. Runs on the character's own login, the only time its class and level are known (Core.lua keeps the fields until then).
+function StatWeights.Adopt()
+	local w = StatWeights.Store()
+	local level, _, class = UnitLevel("player"), UnitClass("player")
+	if not (w and w.mult) or ns.Secret(level) or ns.Secret(class) then return end
+
+	local mult = w.mult
+	w.profile, w.mult = nil, nil
+	for specKey, m in pairs(mult) do
+		local default = type(specKey) == "string" and type(m) == "table" and ns.Score.WeightsFor(class, specKey, level, ns.db.prefs.solo, EMPTY)
+		if default then
+			local stats = {}
+			for stat, x in pairs(default) do stats[stat] = x * (tonumber(m[stat]) or 1) end
+			StatWeights.Create(StatWeights.NewName(class, specKey), stats, specKey)
+		end
+	end
+end
+ns.On("PLAYER_LOGIN", StatWeights.Adopt)
+
+-- The tools (tools/weightfit) still score with either base: name is "easygear" or "leveling".
 function StatWeights.SetProfile(name)
-	local w = StatWeights.Store()
-	if not w or not (baseOf(name) or name == "custom") or w.profile == name then return end
+	if not StatWeights.BASES[name] or ns.DEFAULT_WEIGHTS == name then return end
 
-	if name == "custom" then w.base = baseOf(w.profile) or w.base end
-	w.profile = name
+	ns.DEFAULT_WEIGHTS = name
 	changed()
 end
 
--- x is clamped to 0..MULT_MAX and rounded to tenths; 1 removes the entry. Any change makes the store custom.
-function StatWeights.SetMult(specKey, stat, x)
-	local w = StatWeights.Store()
-	if not w then return end
+---------------------------------------------------------------------------------------------------------------------
+-- Pawn scale strings: ( Pawn: v1: "Name": Stat=value, Stat=value ). Pawn's stat names for Classic, as its scale tags
+-- and the Forever scales (tools/refbench/src/pawn.lua reads them) spell them. Wand DPS has no Pawn name (Pawn's IsWand
+-- is a flat bonus per wand), so it is not exported and a profile's wand weight stays ours.
+local PAWN = {
+	str = "Strength", agi = "Agility", sta = "Stamina", int = "Intellect", spi = "Spirit", ap = "Ap", rap = "Rap", sp = "SpellPower",
+	heal = "Healing", hit = "HitRating", crit = "CritRating", haste = "HasteRating", expertise = "ExpertiseRating", def = "DefenseRating",
+	dodge = "DodgeRating", parry = "ParryRating", block = "BlockRating", blockvalue = "BlockValue", mp5 = "Mp5", hp5 = "Hp5", armor = "Armor",
+	dps = "MeleeDps", rdps = "RangedDps",
+}
+-- Read: every PAWN name, plus Pawn's other names for the same stat (the larger value wins). Dps is any weapon's DPS.
+local FROM_PAWN = { SpellDamage = { "sp" }, SpellHitRating = { "hit" }, SpellCritRating = { "crit" }, SpellHasteRating = { "haste" }, Dps = { "dps", "rdps" } }
+for key, name in pairs(PAWN) do FROM_PAWN[name] = { key } end
 
-	x = math.floor(math.max(0, math.min(StatWeights.MULT_MAX, x)) * 10 + 0.5) / 10
-	if w.profile ~= "custom" then w.base, w.profile = baseOf(w.profile) or DEFAULT, "custom" end
-	w.mult[specKey] = w.mult[specKey] or {}
-	w.mult[specKey][stat] = x ~= 1 and x or nil
-	if not next(w.mult[specKey]) then w.mult[specKey] = nil end
-	changed()
+local function number(x) return (string.format("%.2f", x):gsub("%.?0+$", "")) end
+
+-- A Pawn scale string of stats under name; stats Pawn has no name for, and zeros, are left out.
+function StatWeights.Export(name, stats)
+	local parts = {}
+	for _, key in ipairs(ORDER) do
+		local x = stats[key]
+		if PAWN[key] and x and x ~= 0 then parts[#parts + 1] = PAWN[key] .. "=" .. number(x) end
+	end
+	return string.format('( Pawn: v1: "%s": %s )', (name:gsub('"', "'")), table.concat(parts, ", "))
 end
 
--- Every multiplier back to 1 and the profile back to its base.
-function StatWeights.Reset()
-	local w = StatWeights.Store()
-	if not w then return end
+-- Saves a Pawn scale string as a new profile (its name, made free; "Imported" when it has none), selected for specKey.
+-- name, skipped (numeric entries Gear Herald has no stat for), or nil, the reason. Pawn's Class= and Spec= tags and
+-- non-numeric entries are not stats and are not counted.
+function StatWeights.Import(text, specKey)
+	local name, body = (type(text) == "string" and text or ""):match('%(%s*Pawn%s*:%s*v1%s*:%s*"([^"]*)"%s*:(.-)%)')
+	if not body then return nil, "That is not a Pawn scale string." end
 
-	w.mult = {}
-	if w.profile == "custom" then w.profile = baseOf(w.base) or DEFAULT end
-	changed()
+	local stats, skipped, found = {}, 0, false
+	for entry in body:gmatch("[^,]+") do
+		local key, x = entry:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+		x = tonumber(x)
+		if x and FROM_PAWN[key] then
+			found = true
+			for _, stat in ipairs(FROM_PAWN[key]) do stats[stat] = math.max(stats[stat] or x, x) end
+		elseif x and key ~= "Class" and key ~= "Spec" then
+			skipped = skipped + 1
+		end
+	end
+	if not found then return nil, "That scale has no stats Gear Herald knows." end
+
+	local saved = StatWeights.Create(ns.ProfileName(name) or "Imported", stats, specKey)
+	if not saved then return nil, "Not saved: settings are not loaded yet." end
+	return saved, skipped
 end

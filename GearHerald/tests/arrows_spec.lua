@@ -12,6 +12,8 @@ local function frame()
 	function f.SetPoint(_, ...) f.points[#f.points + 1] = { ... } end
 	function f.SetAllPoints(_, to) f.all = to end
 	function f.SetScript(_, name, fn) f.scripts[name] = fn end
+	function f.SetSize(_, w, h) f.w, f.h = w, h end
+	function f.CreateTexture() return frame() end
 	made[#made + 1] = f
 	return f
 end
@@ -117,6 +119,7 @@ local hooks = {}
 function hooksecurefunc(owner, method, fn) hooks[#hooks + 1] = { owner = owner, method = method, fn = fn } end
 Enum = { BankType = { Character = 0, Account = 2 } }
 CamelotBankPanelItemButtonMixin = { Refresh = function() end }
+PaperDollItemSlotButton_Update = function() end
 C_Container.GetContainerItemLink = function(tab, slot) return tab == 6 and slot == 1 and "|Hitem:5|h" or nil end
 C_Item.GetItemInfo = function(link) return "Name", link end
 ns.Score.ForLink = function() return { canUse = true, upgrade = true, gain = 12 } end
@@ -143,7 +146,45 @@ C_Container.GetContainerItemLink = function() return nil end
 bankHook(mine)
 assert(shown.want == false, "an empty slot hides the arrow it carried")
 
--- AH browse poll: a suffix row is judged from Blizzard's sample link, and the arrow sits left of the row's icon.
+-- Character slots: the "N lv" mark only with prefs.slotBehind on (nil reads as off).
+local slotHook
+for _, h in ipairs(hooks) do if h.owner == "PaperDollItemSlotButton_Update" then slotHook = h.method end end
+local realLink, realFrom = GetInventoryItemLink, ns.Score.FromLink
+GetInventoryItemLink = function() return "item:old" end
+ns.Score.FromLink = function() return { rl = 12 } end
+local slotButton = { GetID = function() return 5 end, GetFrameLevel = function() return 3 end }
+local function slotOverlay()
+	for _, f in ipairs(made) do if f.group == "character" and f.button == slotButton then return f end end
+end
+slotHook(slotButton)
+assert(slotOverlay() == nil, "off by default: no mark")
+ns.db.prefs.slotBehind = true
+slotHook(slotButton)
+assert(slotOverlay() and slotOverlay().want == true, "on: 18 lv behind gets its mark")
+ns.db.prefs.slotBehind = false
+slotHook(slotButton)
+assert(slotOverlay().want == false, "off again: the mark hides")
+ns.db.prefs.slotBehind = nil
+GetInventoryItemLink, ns.Score.FromLink = realLink, realFrom
+
+-- AHMark: the gain in small green numbers instead of an arrow; "New" for an empty slot; "+99%" at most.
+-- ARIALN 10 (NumberFont_Shadow_Tiny) at about 4.6 px a digit, 4.8 for "+" and 7.2 for "%": "+100%" is about 26 px, over
+-- the 22 px between the price cell and the icon; "+99%" is about 21.
+local function arialn10(text)
+	local w = 0
+	for c in text:gmatch(".") do w = w + (c == "%" and 7.2 or c == "+" and 4.8 or c:match("%d") and 4.6 or 6.5) end
+	return w
+end
+assert(arialn10("+100%") > 22 and arialn10("+99%") <= 22, "the ceiling is needed and fits")
+ns.AHGainText = function(r) return r.empty and "New" or string.format("+%d%%", math.floor(r.gain + 0.5)) end
+local mark = A.AHMark(now(12.4))
+assert(mark.text == "+12%" and mark.color == "GREEN_FONT_COLOR" and mark.arrow == nil and mark.font == "NumberFont_Shadow_Tiny", "gain text, no arrow")
+assert(A.AHMark(now(140)).text == "+99%" and A.AHMark(now(99.4)).text == "+99%", "ceiling")
+assert(A.AHMark({ canUse = true, upgrade = false, empty = true, gain = 3 }).text == "New", "empty slot")
+assert(A.AHMark({ canUse = true, upgrade = false, gain = 2 }) == nil and A.AHMark(nil) == nil, "no mark below the threshold")
+assert(arialn10(A.AHMark(now(500)).text) <= 22, "the widest text fits")
+
+-- AH browse poll: a suffix row is judged from Blizzard's sample link, and its gain sits left of the row's icon.
 local judged = {}
 ns.Score.ForLink = function(link)
 	judged[#judged + 1] = link
@@ -167,10 +208,8 @@ local ah
 for _, f in ipairs(made) do if f.group == "ah" and f.button == suffixRow then ah = f end end
 assert(judged[1] == SUFFIX_LINK, "the suffix row is scored from its sample link")
 assert(ah and ah.want == true and ah.all == icon, "the suffix upgrade row gets an overlay on its icon")
-local arrowAt = ah.points[#ah.points - 1]
-assert(arrowAt[1] == "RIGHT" and arrowAt[3] == "LEFT" and arrowAt[4] == -2 and arrowAt[5] == 0, "the AH arrow sits 2 px left of the icon, centred")
-local place = A.PLACE.ah
-assert(place[1] + -place[5] <= 24 - 4, "arrow and gap stay inside the 24 px between the price cell and the icon")
+local textAt = ah.points[#ah.points]
+assert(textAt[1] == "RIGHT" and textAt[2] == ah and textAt[3] == "LEFT" and textAt[4] == -2 and textAt[5] == 0, "the AH gain's right edge sits 2 px left of the icon, centred")
 
 -- Level follow: on the 0.1 s tick, not every frame, and not at all while no overlay is wanted.
 local levelReads = 0
@@ -190,3 +229,47 @@ assert(ah.want == false)
 AuctionHouseFrame = nil
 onUpdate(made[1], 0.1)
 assert(levelReads == 1, "nothing wanted: no follow")
+
+-- Place: three corners (bottom right holds the stack count) and two sizes; anything else reads as bottom left, normal.
+local function place(corner, size) return table.concat({ tostring((A.Place(corner, size))), select(2, A.Place(corner, size)) }, " ") end
+assert(place("TOPLEFT", "normal") == "TOPLEFT 20 22" and place("TOPRIGHT", "small") == "TOPRIGHT 14 15" and place("BOTTOMLEFT", "small") == "BOTTOMLEFT 14 15")
+assert(place("BOTTOMRIGHT", "huge") == "BOTTOMLEFT 20 22" and place(nil, nil) == "BOTTOMLEFT 20 22", "unknown values: the defaults")
+
+-- A prefs change moves the overlays already made, wanted or not.
+local function at(o) return o.arrow.points[#o.arrow.points][1] .. " " .. o.arrow.w .. "x" .. o.arrow.h end
+assert(at(ah) == "BOTTOMLEFT 20x22", "the default corner: bottom left")
+ns.db.prefs.arrowCorner, ns.db.prefs.arrowSize = "TOPRIGHT", "small"
+ns.Fire("EG_PREFS_CHANGED")
+assert(at(ah) == "TOPRIGHT 14x15", at(ah))
+ns.db.prefs.arrowCorner, ns.db.prefs.arrowSize = "BOTTOMLEFT", "normal"
+ns.Fire("EG_PREFS_CHANGED")
+
+-- IsUpgrade: true or false once cached, nil while the item loads.
+C_Item.GetItemInfo = function(link) if link ~= "item:loading" then return "Name", link end end
+ns.Score.ForLink = function(link) return link == "item:up" and now(12) or { canUse = true, upgrade = false, gain = 1 } end
+assert(A.IsUpgrade("item:up") == true and A.IsUpgrade("item:side") == false and A.IsUpgrade("item:loading") == nil)
+
+-- Mark: another addon's button gets our overlay for an upgrade only, never while arrows are off; OnRefresh runs after a
+-- refresh and when arrows turn off, and one failing listener does not stop the next.
+local theirs = { GetFrameLevel = function() return 3 end }
+A.Mark("bagnon", theirs, "item:up")
+local mine
+for _, f in ipairs(made) do if f.button == theirs then mine = f end end
+assert(mine and mine.want == true and mine.group == "bagnon", "an upgrade on another addon's button")
+A.Mark("bagnon", theirs, "item:side")
+assert(mine.want == false, "not an upgrade: hidden")
+local refreshed = 0
+A.OnRefresh(function() error("boom") end)
+A.OnRefresh(function() refreshed = refreshed + 1 end)
+ns.db.prefs.arrows = false
+A.Mark("bagnon", theirs, "item:up")
+assert(mine.want == false, "arrows off: no mark")
+ns.Fire("EG_PREFS_CHANGED")
+assert(refreshed == 1, "arrows off: other addons redraw")
+ns.db.prefs.arrows = nil
+ns.Fire("EG_PREFS_CHANGED")
+slotButton.IsVisible = function() return false end
+onUpdate(made[1], 0.1)
+assert(refreshed == 2, "the refresh after a change")
+
+io.stdout:write("arrows_spec: all checks passed\n")

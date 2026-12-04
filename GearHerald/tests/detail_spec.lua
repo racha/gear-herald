@@ -113,6 +113,11 @@ assert(out.target.map == 1436)
 out = Source(q, row, env(false))
 heads(out, "Quest #166")
 assert(#out.lines == 1, texts(out))
+-- A quest whose chain reaches past level + 3, class quest or not, says "Chain reaches level N"; at level + 3, no line.
+local cq = { t = "quest", id = 166, zone = 1436, x = 56.3, y = 47.5, cls = 64, qlvl = 43 }
+has(Source(cq, row, env(true, { level = 30 })), "Chain reaches level 43")
+hasNo(Source(cq, row, env(true, { level = 40 })), "Chain reaches")
+has(Source({ t = "quest", id = 166, zone = 1436, x = 56.3, y = 47.5, qlvl = 43 }, row, env(true, { level = 30 })), "Chain reaches level 43")
 
 -- Vendor: name as the headline, its title grey, place, cost (red over your money).
 local v = { t = "vendor", id = 167, zone = 1519, x = 56, y = 17, cost = 2877 }
@@ -351,6 +356,74 @@ assert(notesOf({ reason = "effects" }, nil) == "Procs and on-use effects are not
 assert(notesOf({}, { notes = { effects = true }, fx = { { value = 4 } } }) == "One effect is not counted.")
 assert(notesOf({}, { notes = {}, fx = { { value = 4, est = true } } }) == "est. = estimated, not measured.")
 assert(notesOf({}, { notes = { effects = true }, fx = { { value = 4, est = true }, { value = 2, est = true } } }) == "One effect is not counted. est. = estimated, not measured.")
+
+-- Vendor token costs (src.pay): a currency by its name, with copper "1g + N", red with a grey "You have N" while short;
+-- ctx.currency first, else env.currency, else 0; an item token by ctx.count / env.count; an unknown count names the token.
+local TUR, NAMES_C = 3469, { [3469] = "Tarnished Undermine Real" }
+local function tokenEnv(o, have)
+	local e = env(true, o)
+	e.currencyName = function(id) return NAMES_C[id] end
+	e.currency = function(id) return (have or {})[id] or 0 end
+	e.itemName = function(id) return id == 777 and "Gold Token" or nil end
+	e.count = function(id) return (have or {})[id] or 0 end
+	return e
+end
+local pix = { t = "vendor", id = 167, zone = 1519, x = 56, y = 17, pay = { { c = TUR, n = 30 } } }
+out = Source(pix, row, tokenEnv({ ctx = { currency = function() return 30 end } }))
+assert(texts(out) == "<Weapon Merchant>/grey | Where: Stormwind City 56.0, 17.0 | Costs 30 Tarnished Undermine Real", texts(out))
+out = Source(pix, row, tokenEnv(nil, { [TUR] = 12 }))
+has(out, "Costs 30 Tarnished Undermine Real", "red")
+has(out, "You have 12", "grey")
+out = Source(pix, row, tokenEnv({ ctx = { currency = function() return 5 end } }, { [TUR] = 40 }))
+has(out, "You have 5", "grey")
+pix.cost = 15000
+out = Source(pix, row, tokenEnv({ money = 100000 }, { [TUR] = 30 }))
+has(out, "Costs 15000c + 30 Tarnished Undermine Real")
+hasNo(out, "You have")
+out = Source(pix, row, tokenEnv({ money = 100 }, { [TUR] = 30 }))
+has(out, "Costs 15000c + 30 Tarnished Undermine Real", "red")
+pix.cost = nil
+local e = tokenEnv()
+e.currencyName, e.currency = nil, nil
+out = Source(pix, row, e)
+has(out, "Costs 30 currency", "red")
+has(out, "You have 0", "grey")
+out = Source({ t = "vendor", id = 167, zone = 1519, x = 56, y = 17, pay = { { c = TUR } } }, row, tokenEnv())
+has(out, "Costs Tarnished Undermine Real")
+hasNo(out, "You have")
+out = Source({ t = "vendor", id = 167, zone = 1519, x = 56, y = 17, pay = { { i = 777, n = 2 } } }, row, tokenEnv({ ctx = { count = function() return 1 end } }, { [777] = 5 }))
+has(out, "Costs 2 Gold Token", "red")
+has(out, "You have 1", "grey")
+out = Source({ t = "vendor", id = 167, zone = 1519, x = 56, y = 17, pay = { { c = TUR, n = 30 }, { i = 777, n = 2 } } }, row, tokenEnv(nil, { [TUR] = 30 }))
+has(out, "Costs 30 Tarnished Undermine Real + 2 Gold Token", "red")
+has(out, "You have 0 Gold Token", "grey")
+
+-- Trust label: Sim-checked needs the spec's bracket in ns.SimChecked, Default weights and AI effects under a tenth of
+-- the value; else Estimated with its reason; a custom profile reads "Your weights". Bracket = max(level, rl) floored.
+local Trust = ns.CharDetail.Trust
+ns.SimChecked = { ["WARRIOR/arms"] = { [30] = true, [60] = true } }
+local function trust(r, o)
+	local base = { key = "WARRIOR/arms", spec = "Arms", role = "melee", level = 35, value = 100 }
+	for k, v in pairs(o or {}) do base[k] = v end
+	local t = Trust(r or { rl = 30 }, base)
+	return t.label .. "|" .. table.concat(t.lines, "|")
+end
+local function trusts(got, expected) assert(got == expected, "trust\n  got:      " .. got .. "\n  expected: " .. expected) end
+trusts(trust(), "Sim-checked|Stat weights for Arms at levels 30–39 were checked against wowsims combat sims.")
+trusts(trust({ rl = 60 }, { level = 52 }), "Sim-checked|Stat weights for Arms at level 60 were checked against wowsims combat sims.")
+trusts(trust(nil, { level = 45 }), "Estimated|Stat weights for Arms at levels 40–49 aren't confirmed by wowsims combat sims yet.")
+trusts(trust({ rl = 20 }, { level = 22 }), "Estimated|Levels under 30 aren't simulated.")
+trusts(trust({ rl = 41 }, { level = 35 }), "Estimated|Stat weights for Arms at levels 40–49 aren't confirmed by wowsims combat sims yet.")
+trusts(trust(nil, { key = "WARRIOR/prot", spec = "Protection", role = "tank" }), "Estimated|Tank and healer gear isn't simulated; weights come from guides and gear lists.")
+trusts(trust(nil, { key = "PRIEST/holy", spec = "Holy", role = "healer" }), "Estimated|Tank and healer gear isn't simulated; weights come from guides and gear lists.")
+trusts(trust(nil, { fx = { { label = "Holy Strike", value = 12, est = true } } }),
+	"Estimated|Stat weights for Arms at levels 30–39 were checked against wowsims combat sims.|Includes Holy Strike, valued by AI from the item text, not measured.")
+trusts(trust(nil, { fx = { { label = "Holy Strike", value = 9, est = true }, { label = "Measured", value = 40 } } }),
+	"Sim-checked|Stat weights for Arms at levels 30–39 were checked against wowsims combat sims.")
+trusts(trust(nil, { custom = "Warrior Arms custom" }), "Your weights|Scored with your own stat weights (Warrior Arms custom), not Gear Herald's checked ones.")
+ns.SimChecked = nil
+trusts(trust(), "Estimated|Stat weights for Arms at levels 30–39 aren't confirmed by wowsims combat sims yet.")
+assert(ns.CharDetail.GAIN_HELP:find("^Gain %% is how much more") and ns.CharDetail.GAIN_HELP:find("not Pawn's number%.$"))
 
 -- Settings: one check row for the seasonal and event source, off by default (src.event Never), and no second cycle row for it.
 ns.SOURCES = { "quest", "event" }

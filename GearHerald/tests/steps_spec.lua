@@ -260,6 +260,34 @@ check("vendor, short", v, nil, env(true, { money = 100 }), "Save up 2877c/curren
 check("vendor, no cost", { t = "vendor", id = 167, zone = 1519, x = 56, y = 17 }, nil, env(true), "Buy from Smith Argus in Stormwind City 56.0, 17.0/current | Equip it/pending")
 check("vendor, no name", v, nil, env(false), "Buy from a vendor in Stormwind City 56.0, 17.0 · 2877c/current | Equip it/pending")
 
+-- Vendor token costs (src.pay): collect the currency first "(12/30)", done once you have it all (ctx.currency first),
+-- then buy with the price; copper keeps its "Save up"; an item token says where it drops; an unknown count has no "(n/m)".
+local function tokens(o, cur, ctx)
+	local e = env(true, o)
+	e.ctx = ctx
+	e.currencyName = function(id) return id == 3469 and "Tarnished Undermine Real" or nil end
+	e.currency = function(id) return (cur or {})[id] or 0 end
+	return e
+end
+local pix = { t = "vendor", id = 167, zone = 1519, x = 56, y = 17, pay = { { c = 3469, n = 30 } } }
+out = check("vendor, currency short", pix, nil, tokens(nil, { [3469] = 12 }),
+	"Collect 30 Tarnished Undermine Real (12/30)/current | Buy from Smith Argus in Stormwind City 56.0, 17.0 · 30 Tarnished Undermine Real/pending | Equip it/pending")
+lines("vendor, currency short", out.steps[2], "Buy from Smith Argus: <Weapon Merchant>~grey ; Stormwind City 56.0, 17.0~grey ; Costs 30 Tarnished Undermine Real~red")
+lines("collect currency", out.steps[1], "Collect Tarnished Undermine Real: ")
+check("vendor, currency from ctx", pix, nil, tokens(nil, { [3469] = 0 }, { currency = function() return 30 end }),
+	"Collect 30 Tarnished Undermine Real (30/30)/done | Buy from Smith Argus in Stormwind City 56.0, 17.0 · 30 Tarnished Undermine Real/current | Equip it/pending")
+pix.cost = 15000
+check("vendor, copper and currency", pix, nil, tokens({ money = 100 }, { [3469] = 30 }),
+	"Save up 15000c/current | Collect 30 Tarnished Undermine Real (30/30)/done | Buy from Smith Argus in Stormwind City 56.0, 17.0 · 15000c + 30 Tarnished Undermine Real/pending | Equip it/pending")
+pix.cost = nil
+check("vendor, currency count unknown", { t = "vendor", id = 167, zone = 1519, x = 56, y = 17, pay = { { c = 3469 } } }, nil, tokens(),
+	"Collect Tarnished Undermine Real/current | Buy from Smith Argus in Stormwind City 56.0, 17.0 · Tarnished Undermine Real/pending | Equip it/pending")
+local relic = { t = "vendor", id = 167, zone = 1519, x = 56, y = 17, pay = { { i = 270866, n = 2 } } }
+out = check("vendor, item token", relic, nil, tokens({ count = { [270866] = 1 }, itemFrom = { [270866] = { t = "drop", id = 1001, zone = 1436, x = 30, y = 40 } } }),
+	"Collect 2 Titan Relic (1/2)/current | Buy from Smith Argus in Stormwind City 56.0, 17.0 · 2 Titan Relic/pending | Equip it/pending")
+assert(out.steps[1].target.map == 1436, "collect aims at where the token drops")
+lines("item token", out.steps[1], "Collect Titan Relic: Drops from Defias Rogue Wizard ; Westfall 30.0, 40.0~grey")
+
 -- Reputation vendor: standing short (with yours), met, faction name unknown.
 local r = { t = "vendor", id = 167, zone = 1519, x = 56, y = 17, cost = 100, rep = { f = 890, s = 6 } }
 out = check("rep short", r, nil, env(true, { standing = { "Silverwing Sentinels", 5 } }),
@@ -336,7 +364,7 @@ for _, names in ipairs({ true, false }) do
 end
 
 
--- Get Item button (plan 2.2): hidden without ns.Track; Get Item / Tracking / Untrack on hover / disabled at the cap.
+-- Get Item button (plan 2.2): hidden without ns.Track; Get Item / Tracking / Untrack on hover; never disabled (no cap).
 -- Every frame is a loose fake: unknown methods do nothing, the ones the button uses are recorded.
 local function fake(kind)
 	local f = { kind = kind, shown = true, enabled = true, scripts = {} }
@@ -349,6 +377,8 @@ local function fake(kind)
 		GetStringHeight = function() return 12 end, GetSpacing = function() return 0 end, GetFont = function() return "f", 12 end,
 		GetHeight = function() return 10 end, GetNumLines = function() return 0 end, NumLines = function() return 0 end,
 		IsOwned = function() return false end,
+		SetFrameStrata = function(self, v) self.strata = v end, GetFrameStrata = function(self) return rawget(self, "strata") or "HIGH" end,
+		SetFrameLevel = function(self, v) self.level = v end, GetFrameLevel = function(self) return rawget(self, "level") or 3 end,
 	}
 	return setmetatable(f, { __index = function(_, k) return methods[k] or function(self) return self end end })
 end
@@ -379,8 +409,9 @@ ns.CharPage.Bind = function() return nil end
 
 local ignoredAfter
 ns.CharDetail.Build({}, function() end, function(id) ignoredAfter = id end)
-local button, ignore, confirmHide
+local button, ignore, confirmHide, confirmBox
 for _, f in ipairs(made) do
+	if f.template == "NineSlicePanelTemplate" then confirmBox = f end
 	if f.template == "UIPanelButtonTemplate" and rawget(f, "width") == 180 then button = f end
 	if f.kind == "Button" and not rawget(f, "template") and rawget(f, "width") == 20 then ignore = f end
 	if f.template == "UIPanelButtonTemplate" and f.text == "Hide" then confirmHide = f end
@@ -394,21 +425,15 @@ ns.Track = nil
 ns.CharDetail.Show(row)
 assert(not button.shown, "hidden without ns.Track")
 
-local tracked, adds, removes = {}, {}, {}
+local tracked, adds, removes, removedSpec = {}, {}, {}, nil
 ns.Track = {
-	CAP = 5, Has = function(id) return tracked[id] == true end,
-	Full = function()
-		local n = 0
-		for _ in pairs(tracked) do n = n + 1 end
-		return n >= 5
-	end,
+	Has = function(id) return tracked[id] == true end,
 	Add = function(r)
-		if ns.Track.Full() then return false end
 		adds[#adds + 1], tracked[r.itemID] = r.itemID, true
 		return true
 	end,
-	Remove = function(id)
-		removes[#removes + 1], tracked[id] = id, nil
+	Remove = function(id, spec)
+		removes[#removes + 1], tracked[id], removedSpec = id, nil, spec
 		return true
 	end,
 }
@@ -423,21 +448,30 @@ button.scripts.OnLeave(button)
 assert(button.text:find("Tracking"), "leaves back to Tracking")
 button.scripts.OnClick(button)
 assert(removes[1] == 42 and sounds[#sounds] == "IG_MAINMENU_OPTION_CHECKBOX_OFF" and button.text == "Get Item", "click removes")
+assert(removedSpec == ns.Spec.Current(), "only the shown spec's entry is untracked")
 
-for id = 1, 5 do tracked[id] = true end
+for id = 101, 150 do tracked[id] = true end
 ns.CharDetail.Show(row)
-assert(button.text == "Get Item" and not button.enabled, "at the cap the button is greyed")
+assert(button.text == "Get Item" and button.enabled, "fifty tracked: Get Item still works")
+GameTooltip.text = nil
+button.scripts.OnEnter(button)
+assert(not tostring(GameTooltip.text):find("Untrack one first"), "no cap tip")
+button.scripts.OnLeave(button)
 button.scripts.OnClick(button)
-assert(#adds == 1, "a disabled click adds nothing")
-tracked[3] = nil
+assert(#adds == 2 and tracked[42], "the click adds")
+tracked[42] = nil
 ns.Fire("EG_TRACK_CHANGED")
-assert(button.enabled, "EG_TRACK_CHANGED refreshes the button")
+assert(button.text == "Get Item", "EG_TRACK_CHANGED refreshes the button")
 
 -- Ignore: hides the item (untracked too), says how to undo, and hands the page the id to move the selection on.
 tracked[42] = true
 ns.CharDetail.Show(row)
+-- The page's layer() sets HIGH on every show and it carries down to the box: the box goes one strata above the page and
+-- 20 levels above the detail's content as it opens.
+confirmBox.strata = "HIGH"
 ignore.scripts.OnClick(ignore)
 assert(not ns.Suggest.Ignored()[42], "ignore asks to confirm first")
+assert(confirmBox.shown and confirmBox.strata == "DIALOG" and confirmBox.level == 23, tostring(confirmBox.strata) .. " " .. tostring(confirmBox.level))
 assert(confirmHide, "confirm box has a Hide button")
 confirmHide.scripts.OnClick(confirmHide)
 assert(ns.Suggest.Ignored()[42] == true and removes[#removes] == 42 and ignoredAfter == 42, "ignore click")

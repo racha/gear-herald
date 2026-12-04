@@ -8,7 +8,9 @@
 --                            env = { level, money, now?, bind?, ctx?, quests?, npcs?, objects?, recipes?, zones?,
 --                            where(src), target(src), coins(copper), done(id), onQuest(id), standing(f) -> name,
 --                            reaction, skill(prof) -> rank | false (not learned) | nil (unknown), title(id), lastScan?, ahHidden?,
---                            itemName(id)?, count(id)?, itemFrom(id)?, faction? }. A quest source with need / rep / prof gets
+--                            itemName(id)?, count(id)?, itemFrom(id)?, faction?, currency(id)?, currencyName(id)? }.
+--                            A vendor's src.pay = { { c = currencyID | i = itemID, n = count? } } reads "Costs 1g + 30 <token>",
+--                            red with a grey "You have 12" while short (env.ctx.currency / ctx.count first). A quest source with need / rep / prof gets
 --                            "Needs: <item>" (with where the item comes from, itemFrom) and "Requires ..." lines, red when not
 --                            met; one with from = "dungeon" | "raid" a "Starts: with an item from <instance>" line; a source
 --                            with evt gets a grey "Seasonal event" line. A quest's giver and taker are q.byA / q.toA (Alliance)
@@ -30,6 +32,12 @@
 --   CharDetail.FxTip(r, o)    pure: the hover lines of an effect row; o = { spec, level, capped? }.
 --   CharDetail.FxNotes(row, why)  pure: the effect sentences of the notes line (not counted / "One effect is not counted." /
 --                            "est. = estimated, not measured.").
+--   CharDetail.Trust(row, o)  pure: { label = "Sim-checked"|"Estimated"|"Your weights", lines } for the "Why it's better"
+--                            row; o = { key = "CLASS/spec", spec = label, role, level, custom = profile name?, fx = the item's
+--                            Score.Fx rows, value = Score.Value }. Sim-checked: ns.SimChecked[key][bracket] (bracket =
+--                            min(60, max(level, row.rl)) floored to 30/40/50/60, none under 30) and AI-estimated effects
+--                            under a tenth of the value.
+--   CharDetail.GAIN_HELP     the gain line's hover text.
 --   CharDetail.Build(panel, onBack, onIgnore) -> frame   once; Back calls onBack (collapsed frame only); the Ignore
 --                            button hides the item (Suggest.Ignore), says so in chat, then calls onIgnore(itemID).
 --   CharDetail.Place(host, compact)   inside RightPaneHost's side-pane insets, or over the list area with Back.
@@ -131,6 +139,31 @@ local function itemFrom(id, env) return env.itemFrom and env.itemFrom(id) end
 
 local function owns(id, env) return not not (env.count and env.count(id) > 0) end
 
+-- What a vendor takes besides copper: a currency (p.c) or an item (p.i), n of it (nil when the count is not known).
+local function tokenName(p, env)
+	if not p.c then return itemName(p.i, env) end
+	return env.currencyName and env.currencyName(p.c) or "currency"
+end
+
+-- The engine's ctx.currency / ctx.count first (an item's count includes the bank there), else the env's own lookups.
+local function have(p, env)
+	local ctx, c = env.ctx or NONE, p.c
+	if c then return ctx.currency and ctx.currency(c) or env.currency and env.currency(c) or 0 end
+	return ctx.count and ctx.count(p.i) or env.count and env.count(p.i) or 0
+end
+
+-- "1g 50s + 30 Tarnished Undermine Real": the copper and tokens a vendor takes, and whether you are short of any.
+local function price(src, env)
+	local parts, short = {}, (src.cost or 0) > env.money
+	if src.cost then parts[1] = env.coins(src.cost) end
+	for _, p in ipairs(src.pay or NONE) do
+		local n = p.n
+		parts[#parts + 1] = (n and n .. " " or "") .. tokenName(p, env)
+		if n and have(p, env) < n then short = true end
+	end
+	return parts[1] and table.concat(parts, " + "), short
+end
+
 local SIDE = { Alliance = "A", Horde = "H" }
 
 -- A quest open to both factions keeps a giver and a taker per faction (byA / byH, toA / toH).
@@ -196,6 +229,7 @@ local function quest(src, row, env, add, out)
 		end
 	end
 	if q.pre then add(string.format("%d of %d quests done", done, #q.pre + 1), nil, "Quest chain") end
+	if (src.qlvl or 0) > env.level + 3 then add("Chain reaches level " .. src.qlvl) end
 	if nextID ~= id then add(questName(nextID, env), nil, "Next") end
 	-- The data's own quest source carries the giver's place when Names.lua has no starter for it.
 	local giver = sided(quests[nextID] or NONE, "by", env) or (nextID == id and src.zone and src) or nil
@@ -212,7 +246,14 @@ local function vendorLines(src, env, add, out, withCost)
 	out.title = npc and npc.n
 	if npc and npc.sub then add("<" .. npc.sub .. ">", "grey") end
 	add(env.where(src), nil, "Where")
-	if withCost and src.cost then add("Costs " .. env.coins(src.cost), src.cost > env.money and "red" or nil) end
+	if not withCost then return end
+
+	local cost, short = price(src, env)
+	if cost then add("Costs " .. cost, short and "red" or nil) end
+	for _, p in ipairs(src.pay or NONE) do
+		local got = have(p, env)
+		if p.n and got < p.n then add("You have " .. got .. (src.pay[2] and " " .. tokenName(p, env) or ""), "grey") end
+	end
 end
 
 local function vendor(src, _, env, add, out)
@@ -574,17 +615,30 @@ local function buyLines(src, env)
 	local lines = {}
 	line(lines, npcInfo(src.id, env), "grey")
 	line(lines, env.where(src), "grey")
-	if src.cost then line(lines, "Costs " .. env.coins(src.cost), src.cost > env.money and "red" or "grey") end
+	local cost, short = price(src, env)
+	line(lines, cost and "Costs " .. cost, short and "red" or "grey")
 	return lines
+end
+
+-- A vendor's token: "Collect 30 Tarnished Undermine Real (12/30)", done once you have them all; an item token shows
+-- where it drops (a currency has no place in the data).
+local function collectStep(p, env, add)
+	local n = p.n
+	local got, name, from = have(p, env), tokenName(p, env), p.i and itemFrom(p.i, env)
+	local lines = from and fromLines(from, env) or {}
+	if p.i and not from then line(lines, "Where it drops is not known", "grey") end
+	local text = "Collect " .. (n and n .. " " or "") .. name .. (n and string.format(" (%d/%d)", got, n) or "")
+	detail(add(text, n and got >= n, from and aim(from, env)), "Collect " .. name, lines)
 end
 
 local function vendorSteps(src, row, env, add)
 	if src.rep then repStep(src.rep, env, add) end
 	if (src.cost or 0) > env.money then add("Save up " .. env.coins(src.cost), false) end
+	for _, p in ipairs(src.pay or NONE) do collectStep(p, env, add) end
 
 	local name, place = npcName(src.id, env), at(src, env)
 	local text = (name and "Buy from " .. name or "Buy from a vendor") .. with("", place, " in %s")
-	detail(add(with(text, src.cost and env.coins(src.cost), " · %s"), false, aim(src, env)), name and "Buy from " .. name or "Buy from a vendor", buyLines(src, env))
+	detail(add(with(text, (price(src, env)), " · %s"), false, aim(src, env)), name and "Buy from " .. name or "Buy from a vendor", buyLines(src, env))
 end
 
 local function pvpSteps(src, row, env, add)
@@ -680,7 +734,7 @@ end
 function CharDetail.Source(src, row, env)
 	local kind, lines = kindOf(src, env), {}
 	local function add(text, color, label) if text then lines[#lines + 1] = { text = text, color = color, label = label } end end
-	local effort = src.effort or (src == row.src and row.effort) or ns.Effort.Of(src, env.ctx or { level = env.level })
+	local effort = src.effort or (src == row.src and row.effort) or ns.Effort.Of(src, env.ctx or { level = env.level }, nil, ((ns.Items or NONE)[row.itemID] or NONE).il)
 	local out = { kind = kind, src = src, label = LABEL[kind] or kind, effort = effort and ns.Effort.Word(effort) or nil, lines = lines }
 	out.target = (KINDS[kind] or unknown)(src, row, env, add, out)
 	if src.evt then table.insert(lines, math.min(2, #lines + 1), { text = "Seasonal event", color = "grey" }) end
@@ -761,11 +815,50 @@ function CharDetail.FxNotes(row, why)
 	end
 	return out
 end
+
+CharDetail.GAIN_HELP = "Gain % is how much more this item is worth than the one you wear in that slot, scored with your spec's stat weights at your level. +12% means 12% more for that slot. It is not a DPS increase, and it is not Pawn's number."
+
+-- An AI-valued effect counts against Sim-checked from this share of the item's value (Tooltip.lua's FX_SHARE).
+local EST_SHARE = 0.1
+
+-- Sim-checked level L covers L to L+9; under 30 nothing is simulated.
+local function bracket(level, rl)
+	local l = math.min(60, math.max(level or 0, rl or 0))
+	return l >= 30 and math.floor(l / 10) * 10 or nil
+end
+
+function CharDetail.Trust(row, o)
+	local at, spec, role, lines = bracket(o.level, row.rl), o.spec or "your spec", o.role, {}
+	local checked = at and ((ns.SimChecked or NONE)[o.key] or NONE)[at]
+	local levels = at == 60 and "level 60" or at and string.format("levels %d–%d", at, at + 9)
+	if o.custom then
+		lines[1] = string.format("Scored with your own stat weights (%s), not Gear Herald's checked ones.", o.custom)
+	elseif checked then
+		lines[1] = string.format("Stat weights for %s at %s were checked against wowsims combat sims.", spec, levels)
+	elseif not at then
+		lines[1] = "Levels under 30 aren't simulated."
+	elseif role == "tank" or role == "healer" then
+		lines[1] = "Tank and healer gear isn't simulated; weights come from guides and gear lists."
+	else
+		lines[1] = string.format("Stat weights for %s at %s aren't confirmed by wowsims combat sims yet.", spec, levels)
+	end
+
+	local est, top = 0, nil
+	for _, r in ipairs(o.fx or NONE) do
+		if r.est then est, top = est + math.abs(r.value), top or r end
+	end
+	local heavy = top and est >= EST_SHARE * math.abs(o.value or 0)
+	if heavy then lines[#lines + 1] = "Includes " .. top.label .. ", valued by AI from the item text, not measured." end
+	local label = o.custom and "Your weights" or (checked and not heavy) and "Sim-checked" or "Estimated"
+	return { label = label, lines = lines }
+end
+
 -- First source block shows up to 6 lines (its headline counts as one), the others 2 body lines under theirs.
 local BODY_LINES = { 6, 2, 2, 2 }
 -- Body top under the label row, the headline's top, the headline row (GameFontHighlight 12 + 2).
 local BODY_Y, TITLE_Y, TITLE_H = 19, 17, 14
 
+local trust, gainHover
 local frame, back, content, helpBox, empty, icon, title, subtitle, divider, gain, whyLabel, notes, howLabel, getButton, ignoreDone, confirm, ignore
 -- Get Item is the pane's main button, pinned under the content.
 local GET_W, GET_H, GET_GAP = 180, 26, 8
@@ -824,10 +917,23 @@ local function objectives(id)
 	return out
 end
 
+local function currencyInfo(id)
+	local info = ask(C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo, id)
+	return type(info) == "table" and info or NONE
+end
+
 local function liveEnv(row, ctx)
 	local quests = C_QuestLog or NONE
 	return {
 		count = function(id) return ask(C_Item.GetItemCount, id) or 0 end,
+		currency = function(id)
+			local n = currencyInfo(id).quantity
+			return not ns.Secret(n) and type(n) == "number" and n or 0
+		end,
+		currencyName = function(id)
+			local name = currencyInfo(id).name
+			return (ns.CurrencyNames or NONE)[id] or not ns.Secret(name) and name or nil
+		end,
 		equipped = function(id) return not not ask(C_Item.IsEquippedItem, id) end,
 		objectives = objectives, knows = recipeKnown,
 		itemName = function(id) return (ns.ItemNames or NONE)[id] or ask(C_Item.GetItemNameByID, id) end,
@@ -916,7 +1022,7 @@ end
 
 local hovering = false
 
--- Get Item / Tracking (hover: Untrack) / disabled at the cap; hidden without the tracker store.
+-- Get Item / Tracking (hover: Untrack) for the spec the page shows; hidden without the tracker store.
 local function updateGet()
 	local show = getButton and ns.Track and current
 	if not getButton then return end
@@ -924,18 +1030,14 @@ local function updateGet()
 	getButton:SetShown(not not show)
 	if not show then return end
 
-	local id = current.itemID
-	local tracked, full = ns.Track.Has(id), ns.Track.Full()
 	local text = "Get Item"
-	if tracked then text = hovering and "Untrack" or "|A:ui-questtracker-tracker-check:14:14|a Tracking" end
+	if ns.Track.Has(current.itemID) then text = hovering and "Untrack" or "|A:ui-questtracker-tracker-check:14:14|a Tracking" end
 	getButton:SetText(text)
-	getButton:SetEnabled(tracked or not full)
 end
 
 local function getTip()
 	if ns.Track.Has(current.itemID) then return "Click to stop tracking." end
-	if ns.Track.Full() then return string.format("You are tracking %d items. Untrack one first.", ns.Track.CAP or 5) end
-	return "Tracks this item: its steps show behind the Track button, next to the cog."
+	return "Tracks this item: its steps show on the Tracking tab."
 end
 
 local function getClick()
@@ -943,7 +1045,7 @@ local function getClick()
 
 	local id = current.itemID
 	if ns.Track.Has(id) then
-		ns.Track.Remove(id)
+		ns.Track.Remove(id, ns.Spec.Current())
 		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
 	elseif ns.Track.Add(current) then
 		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
@@ -972,7 +1074,16 @@ local function ignoreItem()
 	ignoreDone(id)
 end
 
+local STRATA = { "BACKGROUND", "LOW", "MEDIUM", "HIGH", "DIALOG", "FULLSCREEN", "FULLSCREEN_DIALOG", "TOOLTIP" }
+local function strataAbove(f)
+	local now = f:GetFrameStrata()
+	for i, name in ipairs(STRATA) do if name == now then return STRATA[math.min(i + 1, #STRATA)] end end
+	return "HIGH"
+end
+
 -- The user asked for a confirm step; our own small box (StaticPopup taints), closed by Cancel, another item or the page.
+-- The page's layer() sets its strata on every show, which reaches this box too and left it among some 20 HIGH siblings
+-- at its own level (could not be clicked, in game 1.0.1); so strata and level are set here, as it opens.
 local function ignoreClick(button)
 	if not current then return end
 
@@ -981,6 +1092,8 @@ local function ignoreClick(button)
 	confirm:SetHeight(78)
 	confirm:ClearAllPoints()
 	confirm:SetPoint("TOPRIGHT", button, "BOTTOMRIGHT", 0, -4)
+	confirm:SetFrameStrata(strataAbove(frame:GetParent()))
+	confirm:SetFrameLevel(content:GetFrameLevel() + 20)
 	confirm:Show()
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
 	if ns.Pad then ns.Pad.Push(confirm.layer) end
@@ -989,7 +1102,6 @@ end
 local function buildConfirm(parent)
 	local box = CreateFrame("Frame", nil, parent, "NineSlicePanelTemplate")
 	box:SetWidth(190)
-	box:SetFrameStrata("DIALOG")
 	box:EnableMouse(true)
 	box:Hide()
 	if NineSliceUtil then NineSliceUtil.ApplyLayoutByName(box, "TooltipDefaultLayout") end
@@ -1122,6 +1234,20 @@ function CharDetail.Build(panel, onBack, onIgnore)
 	gain = newText("ARTWORK", "GameFontHighlight", "CENTER", 2)
 	whyLabel = newText("ARTWORK", "GameFontNormal", "LEFT", 1)
 	whyLabel:SetText("Why it's better")
+	gainHover = CreateFrame("Frame", nil, content)
+	gainHover:SetAllPoints(gain)
+	gainHover:EnableMouse(true)
+	gainHover:SetScript("OnEnter", function(self) showTip(self, { "Gain %", CharDetail.GAIN_HELP }) end)
+	gainHover:SetScript("OnLeave", hideTip)
+	-- The trust label: small grey text on the right of the "Why it's better" row, its reasons on hover.
+	trust = CreateFrame("Frame", nil, content)
+	trust:SetHeight(14)
+	trust:SetPoint("RIGHT", whyLabel, "RIGHT", 0, 0)
+	trust:EnableMouse(true)
+	trust.text = trust:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	trust.text:SetPoint("RIGHT")
+	trust:SetScript("OnEnter", function(self) if self.tip then showTip(self, self.tip) end end)
+	trust:SetScript("OnLeave", hideTip)
 	for i = 1, STATS + FX_ROWS do stats[i] = makeStat(i) end
 	notes = newText("ARTWORK", "GameFontDisableSmall", "LEFT", 3)
 	howLabel = newText("ARTWORK", "GameFontNormal", "LEFT", 1)
@@ -1232,6 +1358,7 @@ local function layout(statCount, blockCount, hasNotes)
 	put(divider, divider:GetHeight(), 4)
 	put(gain, textHeight(gain, 2), 8)
 	whyLabel:SetShown(statCount > 0)
+	trust:SetShown(statCount > 0 and trust.tip ~= nil)
 	if statCount > 0 then put(whyLabel, textHeight(whyLabel, 1), 10) end
 	for i, s in ipairs(stats) do
 		s:SetShown(i <= statCount)
@@ -1308,6 +1435,22 @@ function CharDetail.Show(row)
 	local item = Score.FromLink(row.link or "item:" .. row.itemID) or (ns.Items or NONE)[row.itemID]
 	local why = Score.Why and st and item and ask(Score.Why, item, st, row.slot) or nil
 	gain:SetText(gainLine(row, why, st and st.worn or NONE))
+	gainHover:SetShown(not row.empty)
+
+	trust.tip = nil
+	if st and item then
+		local specKey, spec = st.specKey, st.spec or NONE
+		local using = ns.StatWeights and ns.StatWeights.Using(specKey) or "default"
+		local _, fx = ask(Score.Fx, item, st, row.slot)
+		local verdict = CharDetail.Trust(row, {
+			key = st.class .. "/" .. specKey, spec = spec.label, role = spec.role, level = level, custom = using ~= "default" and using or nil,
+			fx = fx, value = ask(Score.Value, item, st, row.slot),
+		})
+		local label = verdict.label
+		trust.text:SetText(label)
+		trust:SetWidth(trust.text:GetStringWidth())
+		trust.tip = { label, unpack(verdict.lines) }
+	end
 
 	local rows = why and why.rows or NONE
 	local count = math.min(#rows, STATS)
@@ -1377,4 +1520,4 @@ function CharDetail.Help(heading, body)
 	helpBox:Show()
 end
 
-ns.On("EG_TRACK_CHANGED", function() if current and content and content:IsShown() then updateGet() end end)
+for _, event in ipairs({ "EG_TRACK_CHANGED", "EG_SPEC_CHANGED" }) do ns.On(event, function() if current and content and content:IsShown() then updateGet() end end) end

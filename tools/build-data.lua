@@ -609,6 +609,7 @@ end
 -- Curated lists, docs/DATA.md: seasonal and event content, and the per-item corrections the rules cannot express.
 local SEASONAL = dofile("tools/data/seasonal.lua")
 local OVERRIDES = dofile("tools/data/overrides.lua")
+where.costs = dofile("tools/data/vendor_costs.lua")
 
 local function seasonalQuest(qid, q) return (SEASONAL.quests[qid] or SEASONAL.sorts[q[QK.zoneOrSort] or 0]) or nil end
 
@@ -734,10 +735,20 @@ end
 
 -- Prequest ids, nearest first: the walk behind a quest's `chain` length and its Names `pre` list.
 local function prequests(questId)
-	local out, seen = {}, {}
+	local out, seen, fac = {}, {}
+	-- QuestieDB lists both factions' versions in one preQuestSingle (96016: an Alliance and a Horde chain); skip the one masked
+	-- to the other faction.
+	local function single(list)
+		for _, id in ipairs(fac and list or {}) do
+			local p = qQuests[id]
+			if raceFaction(p and p[QK.requiredRaces]) ~= 3 - fac then return id end
+		end
+		return list[1]
+	end
 	local q = qQuests[questId]
 	while q and #out < 29 do
-		local pre = q[QK.preQuestSingle] and q[QK.preQuestSingle][1] or q[QK.preQuestGroup] and q[QK.preQuestGroup][1]
+		fac = fac or raceFaction(q[QK.requiredRaces])
+		local pre = q[QK.preQuestSingle] and single(q[QK.preQuestSingle]) or q[QK.preQuestGroup] and q[QK.preQuestGroup][1]
 		if not pre or seen[pre] then break end
 		seen[pre] = true
 		out[#out + 1] = pre
@@ -809,15 +820,25 @@ local function pickBest(cands, rl)
 end
 
 local function questSources(item, rl)
+	local function reqLevel(q)
+		local l = q[QK.requiredLevel] or q[QK.questLevel]
+		if l and l <= 0 then l = q[QK.questLevel] end
+		return l
+	end
 	local cands = {}
 	for _, qid in ipairs(item[IK.questRewards] or {}) do
 		local q = qQuests[qid]
 		if q then
-			local lvl = q[QK.requiredLevel] or q[QK.questLevel]
-			if lvl and lvl <= 0 then lvl = q[QK.questLevel] end
+			local lvl = reqLevel(q)
 			local pre = prequests(qid)
 			local chain, qlvl = #pre + 1, q[QK.questLevel] or 0
-			for _, x in ipairs(pre) do qlvl = math.max(qlvl, (qQuests[x] or {})[QK.questLevel] or 0) end
+			-- lvl is the chain's highest required level: a step above the reward quest's gates the reward too.
+			for _, x in ipairs(pre) do
+				local sq = qQuests[x] or {}
+				qlvl = math.max(qlvl, sq[QK.questLevel] or 0)
+				local l = lvl and reqLevel(sq)
+				if l and l > lvl then lvl = l end
+			end
 			local need, skill = neededItem(q), q[QK.requiredSkill]
 			local src = placed({
 				t = "quest", id = qid, lvl = lvl, qlvl = qlvl > 0 and qlvl or nil, fac = raceFaction(q[QK.requiredRaces]), cls = classMask(q[QK.requiredClasses]), chain = chain > 1 and chain or nil,
@@ -844,7 +865,8 @@ local function questSources(item, rl)
 end
 
 -- An NPC friendly to both factions placed in a capital (or at a PvP hall's entrance there) sells to that capital's faction.
-local function vendorSources(item, rl, cost)
+-- A token vendor (tools/data/vendor_costs.lua) gets pay, with the item's own counts when known; copper stays only if it charges it too.
+local function vendorSources(itemId, item, rl, cost)
 	local cands = {}
 	for _, npcId in ipairs(item[IK.vendors] or {}) do
 		local npc = qNpcs[npcId]
@@ -856,7 +878,9 @@ local function vendorSources(item, rl, cost)
 				where.count("capitalFac")
 			end
 			if loc and loc.ent then where.count("entrance") end
-			cands[#cands + 1] = { id = npcId, src = placed({ t = "vendor", id = npcId, fac = fac, cost = cost }, loc) }
+			local vc = where.costs.vendors[npcId]
+			local pay = vc and ((where.costs.items[itemId] or {}).pay or vc.pay)
+			cands[#cands + 1] = { id = npcId, src = placed({ t = "vendor", id = npcId, fac = fac, cost = (not vc or vc.copper) and cost or nil, pay = pay }, loc) }
 		end
 	end
 	return pickBest(cands, rl)
@@ -969,7 +993,7 @@ do
 		local cands = {}
 		-- A bind-on-pickup item keeps a big container as its place (the Arena Master's chest), as gear does.
 		local bop = w and w.Bonding == 1 and rl or nil
-		for _, list in ipairs({ dropSources(itemId, it, rl, bop), objectSources(itemId, it, rl, bop), vendorSources(it, rl), questSources(it, rl) }) do
+		for _, list in ipairs({ dropSources(itemId, it, rl, bop), objectSources(itemId, it, rl, bop), vendorSources(itemId, it, rl), questSources(it, rl) }) do
 			for _, s in ipairs(list) do if s.t ~= "world" and (s.zone or s.t == "quest") then cands[#cands + 1] = { id = s.id, src = s } end end
 		end
 		where.mute, unobtainable, lowDrops = where.mute - 1, skipped, low
@@ -1081,6 +1105,8 @@ local SKIP_INV = { [0] = true, [4] = true, [18] = true, [19] = true, [24] = true
 local JUNK_NAME = {
 	"^Monster %- ", "Deprecated", "DEPRECATED", "^UNUSED", "^%[PH%]", "^%[TMP%]", "^%[DNT%]", "^DNT ", "^Test ", " TEST", "^TEST ", "%(TEST%)", "^QA ", "^OLD",
 	"^Placeholder", "^Template Item", "^Hidden %a+$",
+	-- Blizzard's test sets ("90 Epic Warrior Gun", "63 Green Frost Belt"); a quality word after the number, so "10 Pound Mud Snapper" stays.
+	"^%d+ [EGB]%a+ ",
 	-- R11: developer rows ("Tim's Test Ranged Weapon"); a capital, space-bounded " Test ", so "Testament" and "test" stay.
 	" Test ", "^%a+'s Test",
 }
@@ -1116,7 +1142,7 @@ end
 
 -- row: the item's client row (items only), for the world-drop rules R8 and R9.
 local function questieSources(id, q, rl, cost, bop, row)
-	return { quest = questSources(q, rl), vendor = vendorSources(q, rl, cost), drop = dropSources(id, q, rl, bop, row), object = objectSources(id, q, rl, bop, row) }
+	return { quest = questSources(q, rl), vendor = vendorSources(id, q, rl, cost), drop = dropSources(id, q, rl, bop, row), object = objectSources(id, q, rl, bop, row) }
 end
 
 local function pick(bySrc, order, max)
@@ -1619,6 +1645,7 @@ end
 local needQuest, needNpc, needObject = {}, {}, {}
 local function want(s)
 	if s.need then needItems[s.need] = true end
+	for _, p in ipairs(s.pay or {}) do if p.i then needItems[p.i] = true end end
 	if s.t == "quest" then needQuest[s.id] = true
 	elseif s.t == "vendor" or s.t == "drop" then needNpc[s.id] = true
 	elseif s.t == "object" then needObject[s.id] = true end
@@ -1769,7 +1796,7 @@ local STAT_ORDER = {
 	"str", "agi", "sta", "int", "spi", "ap", "rap", "sp", "heal", "spdmg", "hit", "crit", "spellhit", "spellcrit", "def", "dodge", "parry", "block", "mp5", "hp5", "armor",
 	"haste", "expertise", "blockvalue", "sp_fire", "sp_frost", "sp_arcane", "sp_nature", "sp_shadow", "sp_holy", "res_all",
 }
-local SRC_FIELDS = { "t", "id", "fac", "cls", "lvl", "qlvl", "zone", "x", "y", "chance", "rare", "boss", "inst", "group", "chain", "cost", "rep", "pvp", "prof", "skill", "need", "evt", "rpt", "from" }
+local SRC_FIELDS = { "t", "id", "fac", "cls", "lvl", "qlvl", "zone", "x", "y", "chance", "rare", "boss", "inst", "group", "chain", "cost", "rep", "pvp", "prof", "skill", "need", "evt", "rpt", "from", "pay" }
 local ITEM_FIELDS = { "slot", "cls", "sub", "stub", "lv", "q", "il", "rl", "bind", "allow", "stats", "dps", "spd", "rs", "rsp", "rsb", "rsMean", "fx", "era", "set", "dupOf", "skill", "src" }
 
 local function rawList(list) return { raw = "{" .. concat(list, ",") .. "}" } end
@@ -1778,6 +1805,11 @@ function where.srcRaw(s)
 	local copy = {}
 	for k, v in pairs(s) do copy[k] = v end
 	if s.rep then copy.rep = { raw = fmt("{f=%d,s=%d}", s.rep.f, s.rep.s) } end
+	if s.pay then
+		local pay = {}
+		for i, p in ipairs(s.pay) do pay[i] = fmt("{%s=%d", p.c and "c" or "i", p.c or p.i) .. (p.n and fmt(",n=%d}", p.n) or "}") end
+		copy.pay = rawList(pay)
+	end
 	return "{" .. fields(copy, SRC_FIELDS) .. "}"
 end
 
@@ -1893,7 +1925,7 @@ for _, id in ipairs(sortedIds(recipes)) do
 	if e.src then e.src = srcList(e.src) end
 	lines[#lines + 1] = fmt("[%d]={%s},\n", id, fields(e, NAME_FIELDS.recipe))
 end
--- Names of the items a quest source needs (src.need) or a quest starts with (by.t = "item"), and only those; where they come
+-- Names of the items a quest source needs (src.need), a vendor takes as payment (pay i=) or a quest starts with (by.t = "item"), and only those; where they come
 -- from (R1/R2, the source shape), for those with a place.
 for id in pairs(where.starters) do needItems[id] = true end
 lines[#lines + 1] = "}\nns.ItemNames = {\n"
@@ -1906,6 +1938,8 @@ lines[#lines + 1] = "}\nns.ItemFrom = {\n"
 for _, id in ipairs(sortedIds(needItems)) do
 	if where.from[id] then lines[#lines + 1] = fmt("[%d]=%s,\n", id, where.srcRaw(where.from[id])) end
 end
+lines[#lines + 1] = "}\nns.CurrencyNames = {\n"
+for _, id in ipairs(sortedIds(where.costs.currencies)) do lines[#lines + 1] = fmt("[%d]=%s,\n", id, str(where.costs.currencies[id])) end
 lines[#lines + 1] = "}\n"
 local namesSize = writeFile("GearHerald/Data/Names.lua", concat(lines))
 

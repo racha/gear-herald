@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.1.0 — 2026-12-04
+
+### New
+
+- **Checked against over a billion simulated fights.** Gear picks for 20 damage specs at levels 30 to 60 were tested in combat sims, and the weights for Fury, Retribution, Marksmanship, Enhancement, Affliction and Demonology were learned from them.
+- **Sim-checked or Estimated:** the detail pane says how sure each pick is. Hover it to see why.
+- **Bag addon arrows** in Baganator and Bagnon (AdiBags too, not yet tested in game). `/gh arrows` shows which one is hooked.
+- **Arrow corner and size** in Settings. Arrows now sit bottom left by default, clear of Pawn's and Blizzard's icons.
+- **Track as many items as you like**, with a list per spec. Switch with the spec chip.
+- **Stat weights with real numbers.** Make your own profiles, pick one per spec, and import or export Pawn strings.
+- **Token prices:** Pix Xizzix's gear shows its Tarnished Undermine Real price, how many you have, and a Collect step.
+- **Upgrades sorted by gain**, biggest first. Auction House rows show a green "+12%".
+
+### Fixes
+
+- **No more stutter while looting.** Gear Herald only recounts when the gear you carry changes.
+- **Hunters** no longer get thrown weapons for the ranged slot, and melee weapons count for their stats only.
+- **Quest rewards** show once you can do every quest in the chain; a chain that goes higher gets a "Chain reaches level N" note.
+- **Alliance quest chains** no longer show Horde steps (29 chains).
+- **Closed raids and world bosses** (Molten Core, Blackwing Lair, Ahn'Qiraj, Naxxramas) and their quest rewards are gone, as are Blizzard test items.
+- **Rogues** get one-handed axes. **Bear tanks** are recognised from their talents.
+- **Item effects** come from the game client: real proc triggers and cooldowns. Felstriker, Heart of Wyrmthalak, Trueaim Gauntlets and Kindling Stave are valued right.
+- **Weapon speed** counts for warriors, Retribution and Enhancement: slow two-handers score higher.
+- **Plate and mail wearers** no longer mark down good leather or mail for its armor type.
+- **Tooltips** no longer show Gear Herald's lines twice with TipTac or Pawn.
+- **The Ignore confirmation** shows on top and can be clicked.
+
+### Changes
+
+- **Tabs:** List, Tracking and Settings, with an Only this zone checkbox on the List.
+- **Extra survival** (Stamina and armor while levelling) is off by default. Turn it on in Settings for safer pulls.
+- **Level marks** on Character window slots are off by default, and worn-item tooltips drop the "levels behind" line.
+- **Gain %** has a hover: how much more the item is worth than what you wear in that slot. It is not a DPS increase.
+
+### Build
+
+- 125,163 gear simulations, 20 damage specs, levels 30, 40, 50 and 60: over a billion fights and over 700 years of simulated combat across all runs. Casters are scored on kills per hour over a full fight, rest and drink cycle.
+- A pick only counts as truth when it wins clearly and stays on top under faster and slower levelling. Raid gear not open on Forever is left out.
+- The 500 locked test cases are now built from sim results and checked blind by an AI judge.
+
 ## 1.0.1 — 2026-12-02
 
 ### Fixes

@@ -1,7 +1,7 @@
 -- Gear Herald item tooltip lines: one or two lines at the end of Forever's own item tooltip (GameTooltip and
 -- ItemRefTooltip only), through TooltipDataProcessor's post call. Nothing is written on a Blizzard frame.
 --   Tooltip.Lines(link, env)  pure: { { left, right?, color }, ... } (colour = a global colour name, read when drawn).
---                             env = { verdict(link), top(slot, n), wornLink(slot), reqLevel(link), level, behind, ahead?,
+--                             env = { verdict(link), top(slot, n), wornLink(slot), level, ahead?,
 --                             specLabel?, slotsFor(link) -> slots, equipLoc, offer?(link) -> ns.AHCache entry, now?,
 --                             coins?(copper), fx?(link, slot) -> row, total (the item's largest effect row of Score.Fx and its whole
 --                             value), fxText?(row) -> "≈ +0.8 DPS" }.
@@ -115,12 +115,6 @@ local function withEnchant(out, slot, env)
 	return out
 end
 
-local function behindText(link, env)
-	local rl = env.reqLevel(link)
-	local gap = rl and env.level - rl
-	if gap and gap >= env.behind then return string.format("%d level%s behind", gap, gap == 1 and "" or "s") end
-end
-
 function Tooltip.Lines(link, env)
 	local v = env.verdict(link)
 	if not v then return {} end
@@ -131,8 +125,6 @@ function Tooltip.Lines(link, env)
 	if slot then
 		local out, best = {}, env.top(slot, 1)[1]
 		if best then out[1] = { left = "Upgrades available: best +" .. whole(best.gain) .. "%", right = spec, color = "GREEN_FONT_COLOR" } end
-		local late = behindText(link, env)
-		if late then out[#out + 1] = { left = late, color = "RED_FONT_COLOR" } end
 		return withEnchant(out, slot, env)
 	end
 
@@ -187,11 +179,6 @@ local function top(slot, n)
 	return out
 end
 
-local function reqLevel(link)
-	local item = ns.Score.FromLink(link)
-	return item and item.rl
-end
-
 -- Built once, not per tooltip refresh; cleared when anything it holds changes. now is set per tooltip.
 local cached
 local function clear() cached = nil end
@@ -207,8 +194,8 @@ local function environment()
 	local spec = weights and weights[ns.Spec.Current()]
 	local Score = ns.Score
 	cached = {
-		verdict = Score.ForLink, top = top, wornLink = wornLink, reqLevel = reqLevel, level = level,
-		behind = ns.db.prefs.behind or 8, ahead = ns.db.prefs.ahead, specLabel = spec and spec.label, coins = GetMoneyString,
+		verdict = Score.ForLink, top = top, wornLink = wornLink, level = level,
+		ahead = ns.db.prefs.ahead, specLabel = spec and spec.label, coins = GetMoneyString,
 		offer = function(link)
 			local id = tonumber(link:match("item:(%d+)"))
 			return id and (ns.AHCache or NONE)[id]
@@ -239,9 +226,17 @@ local function environment()
 	return cached
 end
 
+-- The link whose lines a tooltip already holds: a second post call without a clear in between adds nothing.
+-- false once cleared, so the hook is set once per tooltip.
+local shown = setmetatable({}, { __mode = "k" })
+
 local function onItem(tooltip, data)
 	if InCombatLockdown() then return end
 	if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
+	if shown[tooltip] == nil then
+		tooltip:HookScript("OnTooltipCleared", function() shown[tooltip] = false end)
+		shown[tooltip] = false
+	end
 	if not ns.db or ns.db.prefs.tooltip == false or ns.tipSkip == true then return end
 	if type(data) ~= "table" or ns.Secret(data) then return end
 
@@ -252,11 +247,12 @@ local function onItem(tooltip, data)
 		if ok and type(own) == "string" and not ns.Secret(own) then link = own end
 	end
 	if not link and id and not ns.Secret(id) then link = "item:" .. id end
-	if type(link) ~= "string" or ns.Secret(link) then return end
+	if type(link) ~= "string" or ns.Secret(link) or shown[tooltip] == link then return end
 
 	local env = environment()
 	if not env then return end
 	env.now = time()
+	shown[tooltip] = link
 
 	local dr, dg, db = rgb("DISABLED_FONT_COLOR")
 	for _, line in ipairs(Tooltip.Lines(link, env)) do

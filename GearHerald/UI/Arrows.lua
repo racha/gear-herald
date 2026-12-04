@@ -9,7 +9,7 @@
 --                                    fills an empty slot).
 --   Arrows.Behind(rl, level, behind) pure: "12 lv" when the worn item's required level is behind+ levels under level.
 --   Arrows.SlotMark(slot, link, level, behind)  the Character slot mark: { text, color } or nil, only when the worn item is behind;
---                                    text from the worn entry's rl.
+--                                    text from the worn entry's rl. Shown only while prefs.slotBehind (nil = off).
 --   Arrows.QuestPick(verdicts, level, ahead)  pure: the index of the single best upgrade among the reward choices
 --                                    (verdicts[i] or false) and, when it can't be worn yet, the level it can. Level-gated
 --                                    choices count within ahead levels, or 10 when ahead is 0 (as the tooltip line).
@@ -17,8 +17,15 @@
 --                                    into the browse results): verdictFor(itemID), or for a random-suffix row
 --                                    verdictFor(linkFor(itemKey)) so the rolled stats count; nil for a bad index, a suffix
 --                                    row without a link or an unknown item.
---   Arrows.PLACE[group]              the arrow's { width, height, point, relativePoint, x, y } on its overlay; the AH one
---                                    sits left of the row icon.
+--   Arrows.AHMark(v)                 pure: an AH browse row's mark for its verdict, nil when not an upgrade: the gain
+--                                    ("+12%", "New", at most "+99%") in small green numbers left of the row icon.
+--   Arrows.Place(corner, size)       pure: the arrow's point, width and height for prefs.arrowCorner ("TOPLEFT" |
+--                                    "TOPRIGHT" | "BOTTOMLEFT", else bottom left) and prefs.arrowSize ("normal" 20×22 |
+--                                    "small" 14×15, else normal). Every overlay moves at once on EG_PREFS_CHANGED.
+--   Arrows.IsUpgrade(link)           true or false for an item link, nil while the item loads (EG_ITEMS_LOADED refreshes).
+--   Arrows.Mark(group, button, link, anchor?)  another bag addon's button (UI/BagAddons.lua): our arrow on it for an
+--                                    upgrade, else hidden; nothing while prefs.arrows is off. hideGroup reaches it too.
+--   Arrows.OnRefresh(fn)             fn() after every refresh and when prefs.arrows turns off, so other bag addons redraw.
 --   prefs.arrows                     false hides every mark; nil reads as on.
 local _, ns = ...
 local Arrows = {}
@@ -30,16 +37,22 @@ local SHIRT, TABARD, LAST_SLOT = 4, 19, 19
 local ATLAS = "bags-greenarrow"
 local TICK, POLL = 0.1, 0.2
 local UP = { arrow = "up" }
--- Arrow size and place per group: 20×22 is the bags-greenarrow atlas size of Blizzard's own bag UpgradeIcon. The AH row
--- icon is 14 px, so its arrow is 0.6 of that, left of the icon (on the corner it was missed). Blizzard's browse row puts
--- the name cell 24 px right of the price cell (price right padding 14 + name left padding 10), so 2 + 12 px stays clear.
-local PLACE = { default = { 20, 22, "TOPLEFT", "TOPLEFT", 0, 0 }, ah = { 12, 13, "RIGHT", "LEFT", -2, 0 } }
-Arrows.PLACE = PLACE
+-- Blizzard's browse row puts the name cell 24 px right of the price cell (price right padding 14 + name left padding
+-- 10); the gain sits 2 px left of the 14 px row icon, so 22 px are clear. "+100%" in ARIALN 10 is about 26 px, so the
+-- text stops at "+99%".
+local AH_FONT, AH_MAX = "NumberFont_Shadow_Tiny", 99
+-- Normal is the bags-greenarrow atlas size of Blizzard's own bag UpgradeIcon.
+local CORNERS, SIZES = { TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true }, { normal = { 20, 22 }, small = { 14, 15 } }
 
 function Arrows.Upgrade(v)
 	if not v or not v.canUse then return false end
 
 	return v.upgrade == true or (v.empty == true and (v.gain or 0) > 0)
+end
+
+function Arrows.Place(corner, size)
+	local wh = SIZES[size] or SIZES.normal
+	return CORNERS[corner] and corner or "BOTTOMLEFT", wh[1], wh[2]
 end
 
 function Arrows.Behind(rl, level, behind)
@@ -64,6 +77,12 @@ function Arrows.SlotMark(slot, link, level, behind)
 	if not text then return nil end
 
 	return { text = text, color = "RED_FONT_COLOR", at = "BOTTOM", x = 0, y = 2 }
+end
+
+function Arrows.AHMark(v)
+	if not Arrows.Upgrade(v) then return nil end
+
+	return { text = ns.AHGainText({ gain = math.min(v.gain or 0, AH_MAX), empty = v.empty }), color = "GREEN_FONT_COLOR", font = AH_FONT, at = "RIGHT", rel = "LEFT", x = -2 }
 end
 
 function Arrows.QuestPick(verdicts, level, ahead)
@@ -121,6 +140,13 @@ end
 
 local function upgradeMark(link) return Arrows.Upgrade(verdict(link)) and UP or nil end
 
+function Arrows.IsUpgrade(link)
+	local v, waiting = verdict(link)
+	if waiting then return nil end
+
+	return Arrows.Upgrade(v)
+end
+
 local function on() return ns.db ~= nil and ns.db.prefs.arrows ~= false end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -130,6 +156,14 @@ local root = CreateFrame("Frame", nil, UIParent)
 -- wanted counts the overlays with want set, so the level follow skips the walk while nothing is marked.
 local overlays, wanted = {}, 0
 
+local function place(o)
+	local prefs = ns.db and ns.db.prefs or NONE
+	local point, w, h = Arrows.Place(prefs.arrowCorner, prefs.arrowSize)
+	o.arrow:ClearAllPoints()
+	o.arrow:SetPoint(point)
+	o.arrow:SetSize(w, h)
+end
+
 local function overlay(button)
 	local o = overlays[button]
 	if o then return o end
@@ -138,6 +172,7 @@ local function overlay(button)
 	o:EnableMouse(false)
 	o.arrow = o:CreateTexture(nil, "OVERLAY")
 	o.arrow:SetAtlas(ATLAS)
+	place(o)
 	o.text = o:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
 	o:Hide()
 	overlays[button] = o
@@ -155,7 +190,7 @@ local function syncLevel(o, button)
 	if o:GetFrameLevel() ~= level then o:SetFrameLevel(level) end
 end
 
--- mark = { arrow = "up" | "soon" | nil, text?, color? (a global colour name), at?, x?, y? } or nil to hide.
+-- mark = { arrow = "up" | "soon" | nil, text?, color? (a global colour name), font?, at?, rel? (the overlay's point), x?, y? } or nil to hide.
 local function show(group, button, anchor, mark)
 	local o = overlays[button]
 	if not mark then return o and hide(o) end
@@ -167,16 +202,13 @@ local function show(group, button, anchor, mark)
 	o:SetAllPoints(anchor or button)
 	syncLevel(o, button)
 
-	local place = PLACE[group] or PLACE.default
 	o.arrow:SetShown(mark.arrow ~= nil)
 	o.arrow:SetDesaturated(mark.arrow == "soon")
-	o.arrow:SetSize(place[1], place[2])
-	o.arrow:ClearAllPoints()
-	o.arrow:SetPoint(place[3], o, place[4], place[5], place[6])
 
+	o.text:SetFontObject(mark.font or "NumberFontNormalSmall")
 	o.text:SetText(mark.text or "")
 	o.text:ClearAllPoints()
-	o.text:SetPoint(mark.at or "BOTTOM", mark.x or 0, mark.y or 0)
+	o.text:SetPoint(mark.at or "BOTTOM", o, mark.rel or mark.at or "BOTTOM", mark.x or 0, mark.y or 0)
 	local color = mark.color and _G[mark.color]
 	if color then o.text:SetTextColor(color:GetRGB()) end
 
@@ -190,6 +222,8 @@ local function hideGroup(group)
 	end
 end
 
+function Arrows.Mark(group, button, link, anchor) show(group, button, anchor, on() and upgradeMark(link) or nil) end
+
 ---------------------------------------------------------------------------------------------------------------------
 -- Places
 
@@ -198,7 +232,7 @@ local slotButtons, bagFrames = {}, {}
 local function markSlot(button, slot)
 	local link = GetInventoryItemLink("player", slot)
 	local level = UnitLevel("player")
-	if ns.Secret(link) or ns.Secret(level) then return show("character", button) end
+	if not ns.db.prefs.slotBehind or ns.Secret(link) or ns.Secret(level) then return show("character", button) end
 
 	show("character", button, nil, Arrows.SlotMark(slot, link, level, ns.db.prefs.behind or 8))
 end
@@ -330,7 +364,7 @@ local function ahPoll()
 	for _, row in ipairs(rows) do
 		local icon = rowIcon(row)
 		local v = icon and Arrows.AHVerdict(row:GetElementData(), results, itemVerdict, sampleLink)
-		show("ah", row, icon, Arrows.Upgrade(v) and UP or nil)
+		show("ah", row, icon, Arrows.AHMark(v))
 	end
 	-- An item still loading keeps the poll asking until it is cached.
 	ahSig = not pending and sig or nil
@@ -374,6 +408,17 @@ local function guarded(label, fn)
 	end
 end
 
+local refreshers = {}
+
+function Arrows.OnRefresh(fn) refreshers[#refreshers + 1] = fn end
+
+local function refreshOthers()
+	for _, fn in ipairs(refreshers) do
+		local ok, err = pcall(fn)
+		if not ok then ns.debug("arrows refresh: %s", tostring(err)) end
+	end
+end
+
 local function refreshAll()
 	if not on() then return hideGroup() end
 
@@ -390,6 +435,7 @@ local function refreshAll()
 	local rewards = QuestInfoFrame and QuestInfoFrame.rewardsFrame
 	if rewards and rewards:IsVisible() then questUpdate() end
 	ahSig, lootSig = nil, nil
+	refreshOthers()
 end
 
 local dirty, characterOpen, tickAt, pollAt = false, false, 0, 0
@@ -439,7 +485,11 @@ for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "PLAYER_LEVEL_UP", "EG_SPEC
 -- Prefs off has to hide what is up now, which the guarded tick would skip.
 ns.On("EG_PREFS_CHANGED", function()
 	markDirty()
-	if not on() then hideGroup() end
+	for _, o in pairs(overlays) do place(o) end
+	if on() then return end
+
+	hideGroup()
+	refreshOthers()
 end)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", function() browseUpdated() end)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", browseAdded)
@@ -491,6 +541,7 @@ function ns.commands.arrows()
 		end
 	end
 	ns.log("arrows: slot marks " .. (#fails > 0 and table.concat(fails, "; ") or "none"))
+	if ns.BagAddons then ns.log("arrows: bag addons " .. ns.BagAddons.Report()) end
 	local n = 0
 	for button, o in pairs(overlays) do
 		if n < 3 and o.want then

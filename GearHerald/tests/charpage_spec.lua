@@ -1,6 +1,6 @@
 -- Character page model and list: slot order, upgrades capped per slot, ring/trinket pairs, behind threshold, empty and
 -- two-hand slots, counts, list elements with a collapsed slot; on fake frames the toast click events (EG_SHOW_TRACKED,
--- EG_SHOW_SLOT) with the window shown and closed, the tracked check on upgrade rows, Waypoint opening the map, and the pad strip (R1/L1, glyphs, legend and cursor fades).
+-- EG_SHOW_SLOT) with the window shown and closed, the tracked check on upgrade rows, the tabs and the Only this zone checkbox, Waypoint opening the map, and the pad strip (R1/L1, glyphs, legend and cursor fades).
 -- lua tests/charpage_spec.lua
 local here = (arg and arg[0] or ""):match("^(.*)[/\\]") or "."
 local W = dofile(here .. "/wow.lua")(here .. "/..", {})
@@ -181,31 +181,47 @@ assert(PadStep(stepper, 5, 1) == 6 and PadStep(stepper, 10, 1) == 10 and PadStep
 assert(PadStep(cycle, "normal", 1) == "avoid" and PadStep(cycle, "never", 1) == "prefer" and PadStep(cycle, "prefer", -1) == "never")
 assert(next(W.ns.CharSettings.PadNodes()) == nil, "settings not built: no pad nodes")
 
--- Stat weights: a profile row after Solo play, then the Edit weights row; it cycles Default (leveling) and Custom, wrapping.
+-- Extra survival: a check row on prefs.solo, off by default. Stat weights: a profile row after it, then the Edit weights row;
+-- it cycles Default and every saved profile, wrapping.
 local soloAt
 for i, r in ipairs(rows) do if r.key == "solo" then soloAt = i end end
+local survival = rows[soloAt]
+assert(survival.kind == "check" and survival.label == "Extra survival (Stamina, armor)" and survival.default == nil and W.ns.DEFAULT_PREFS.solo == false)
+assert(survival.help == "Values Stamina and armor more while levelling, for safer pulls.")
 local weightsRow, editRow = rows[soloAt + 1], rows[soloAt + 2]
-assert(weightsRow.kind == "profile" and weightsRow.label == "Stat weights" and weightsRow.weights)
-assert(weightsRow.help == "Which stat values score your gear. Custom lets you change each stat for your spec.")
+local SW = W.ns.StatWeights
+assert(weightsRow.kind == "profile" and weightsRow.label == "Stat weights" and weightsRow.weights and weightsRow.help:find("^Which stat values score your gear for this spec%."))
 assert(editRow.kind == "edit" and editRow.label == "Edit weights")
-assert(table.concat(weightsRow.options, ",") == "leveling,custom" and weightsRow.text.leveling == "Default" and weightsRow.text.custom == "Custom")
-assert(weightsRow.text.easygear == nil, "Gear Herald's table is not a choice")
-assert(PadStep(weightsRow, "leveling", 1) == "custom" and PadStep(weightsRow, "custom", 1) == "leveling" and PadStep(weightsRow, "leveling", -1) == "custom")
--- The editor: title with the spec, one x0.0..x3.0 stepper per stat the spec uses (tenths), then Reset and Back.
+assert(table.concat(weightsRow.options(), ",") == "default" and weightsRow.text.default == "Default")
+SW.Create("Mine", { str = 1 })
+SW.Create("Alt", { str = 2 })
+assert(table.concat(weightsRow.options(), ",") == "default,Alt,Mine", table.concat(weightsRow.options(), ","))
+assert(PadStep(weightsRow, "default", 1) == "Alt" and PadStep(weightsRow, "Mine", 1) == "default" and PadStep(weightsRow, "default", -1) == "Mine")
+-- Level marks on Character slots: a check row after Tooltip lines, off by default.
+local marks
+for i, r in ipairs(rows) do if r.key == "slotBehind" then marks = i end end
+assert(rows[marks - 1].key == "tooltip" and rows[marks].kind == "check" and rows[marks].label == "Level marks on Character slots" and W.ns.DEFAULT_PREFS.slotBehind == false)
+assert(rows[marks].help == "Shows how many levels behind a worn item is, on the Character window slots.")
+-- The editor: title with the spec, the profile row, one weight row per stat, then the profile buttons and Delete/Back.
+W.class = "PALADIN"
 local ed = W.ns.CharSettings.EditorRows("PALADIN", "ret")
 assert(ed[1].kind == "section" and ed[1].label == "Stat weights \194\183 Retribution", ed[1].label)
-assert(ed[#ed].kind == "editButtons" and #ed == #W.ns.StatWeights.Keys("PALADIN", "ret") + 2)
-local strRow = ed[2]
-assert(strRow.kind == "stepper" and strRow.stat == "str" and strRow.specKey == "ret" and strRow.label == "Strength" and strRow.min == 0 and strRow.max == 30)
-assert(strRow.value(10) == "\195\1511.0" and strRow.value(25) == "\195\1512.5" and PadStep(strRow, 30, 1) == 30 and PadStep(strRow, 0, -1) == 0)
+assert(ed[2] == weightsRow and ed[#ed - 1].kind == "weightButtons" and ed[#ed].kind == "editButtons")
+local strRow = ed[3]
+assert(strRow.kind == "weight" and strRow.stat == "str" and strRow.specKey == "ret" and strRow.label == "Strength")
 assert(type(strRow.help) == "function" and W.ns.CharSettings.Back() == false, "editor closed: B is not ours")
--- Hover: the effective weight at the player's level (20 here) with the multiplier.
-W.class = "PALADIN"
-local strAt20 = W.ns.Score.WeightsFor("PALADIN", "ret", 20, W.ns.db.prefs.solo).str
-assert(strRow.help(strRow) == string.format("Strength: worth %.2f per point at level 20 (\195\1511.0)", strAt20), strRow.help(strRow))
-W.ns.StatWeights.SetMult("ret", "str", 2)
-assert(strRow.help(strRow) == string.format("Strength: worth %.2f per point at level 20 (\195\1512.0)", 2 * strAt20), strRow.help(strRow))
-W.ns.StatWeights.Reset()
+-- Default rows list every stat Default scores with (level floors too) and hover with the real number and the bracket.
+local default = W.ns.Score.WeightsFor("PALADIN", "ret", 20, W.ns.db.prefs.solo, {})
+local listed = {}
+for _, r in ipairs(ed) do if r.stat then listed[r.stat] = true end end
+for stat, x in pairs(default) do assert(x == 0 or listed[stat], stat) end
+local lo, hi = SW.Bracket("PALADIN", "ret", 20)
+assert(strRow.help(strRow):find(string.format("^Strength: %.2f per point at level 20%%. Default weights change with your level: these are the ones for levels %d%%-%d", default.str, lo, hi)), strRow.help(strRow))
+-- A custom profile: its numbers as written.
+SW.Use("ret", "Alt")
+assert(strRow.help(strRow) == "Strength: 2.00 per point. Your profile scores with these numbers at every level. Type 0 to 20; Enter saves.", strRow.help(strRow))
+SW.Delete("Alt")
+SW.Delete("Mine")
 W.class = "WARRIOR"
 
 -- The page on fake frames: EG_SHOW_TRACKED with the window shown opens the tracked view on that item's Guide; with it
@@ -244,8 +260,13 @@ MOCK.__index = function(_, k)
 	if k:find("^Is") then return function() return false end end
 	return function() end
 end
-local opened = 0
-CreateFrame, UIParent, GameTooltip = function(_, _, parent) local f = mock() f.parent = parent return f end, mock(), mock()
+local opened, made = 0, {}
+CreateFrame, UIParent, GameTooltip = function(_, _, parent)
+	local f = mock()
+	f.parent = parent
+	made[#made + 1] = f
+	return f
+end, mock(), mock()
 function ToggleCharacter() opened = opened + 1 end
 function ShowUIPanel() opened = opened + 1 end
 CharacterFrame = mock()
@@ -313,7 +334,7 @@ local ns = P.ns
 assert(ns.CharPage.Anchors(), "page built")
 local blocks = { { id = 11, slot = 1 }, { id = 12, slot = 3 } }
 local trackedIDs = { [11] = true, [12] = true }
-ns.Track = { CAP = 5, List = function() return blocks end, Blocks = function() return blocks end, Has = function(id) return trackedIDs[id] == true end }
+ns.Track = { List = function() return blocks end, Of = function() return blocks end, Blocks = function() return blocks end, Has = function(id) return trackedIDs[id] == true end }
 local guides = {}
 ns.CharTracked.ShowGuide = function() guides[#guides + 1] = ns.CharTracked.Picked().id end
 
@@ -370,6 +391,89 @@ assert(ns.CharPage.Anchors().page:IsShown())
 trackedIDs[12], trackedIDs[40] = nil, true
 ns.Fire("EG_TRACK_CHANGED")
 assert(not trackedRow.tracked:IsShown() and plainRow.tracked:IsShown(), "EG_TRACK_CHANGED updates the checks")
+-- A spec switch re-marks them too: the checks follow the shown spec's list.
+trackedIDs[12] = true
+ns.Fire("EG_SPEC_CHANGED", "fury")
+assert(trackedRow.tracked:IsShown(), "EG_SPEC_CHANGED updates the checks")
+
+-- The Tracking tab counts the current spec's items, with no cap.
+local T = ns.CharPage.Anchors()
+local trackingText = T.tracking.text
+function trackingText:SetText(text) self.value = text end
+function trackingText:GetText() return self.value end
+-- Hidden at build: this spec sets ns.Track after login, where the toc loads Track.lua before the page.
+assert(not T.tracking:IsShown(), "no store at build: no Tracking tab")
+T.tracking:Show()
+ns.Fire("EG_TRACK_CHANGED")
+assert(trackingText:GetText() == "Tracking (2)", trackingText:GetText())
+
+-- Tabs: Settings shows the settings list and a second click keeps it; List returns to the upgrades; Tracking shows the
+-- tracked view. The Only this zone checkbox shows on List only.
+local views, listTab = {}, nil
+for _, f in ipairs(made) do
+	if f.parent == T.list then views[#views + 1] = f end
+	if rawget(f, "Left") and f ~= T.tracking and f ~= T.settings then listTab = f end
+end
+local upgradesView, settingsView, trackedView = views[1], views[2], views[3]
+local function click(f) f.scripts.OnClick(f) end
+assert(#views == 3 and listTab and upgradesView:IsShown() and T.zone:IsShown(), "List: the upgrades and the checkbox")
+click(T.settings)
+assert(settingsView:IsShown() and not upgradesView:IsShown() and not T.zone:IsShown(), "Settings tab: the settings list, no checkbox")
+click(T.settings)
+assert(settingsView:IsShown() and not upgradesView:IsShown(), "Settings again: stays on settings")
+click(listTab)
+assert(upgradesView:IsShown() and not settingsView:IsShown() and T.zone:IsShown(), "List tab: back to the upgrades")
+click(T.tracking)
+assert(trackedView:IsShown() and not upgradesView:IsShown() and not T.zone:IsShown(), "Tracking tab: the tracked view, no checkbox")
+click(listTab)
+
+-- The checkbox writes prefs.onlyZone and fires EG_PREFS_CHANGED; a change from /gh or Defaults re-syncs it.
+local zone, prefsFired = T.zone, 0
+function zone:SetChecked(v) self.checked = not not v end
+function zone:GetChecked() return self.checked end
+function GetRealZoneText() return "Westfall" end
+ns.On("EG_PREFS_CHANGED", function() prefsFired = prefsFired + 1 end)
+ns.db.prefs.onlyZone = false
+ns.Fire("EG_PREFS_CHANGED")
+assert(zone.checked == false, "synced off")
+prefsFired = 0
+-- A CheckButton toggles itself before OnClick.
+zone:SetChecked(true)
+click(zone)
+assert(ns.db.prefs.onlyZone == true and prefsFired == 1 and zone.checked == true, "click: pref on, prefs fired")
+ns.db.prefs.onlyZone = false
+ns.Fire("EG_PREFS_CHANGED")
+assert(zone.checked == false and not P.said("an error in"), "pref changed elsewhere: re-synced")
+GetRealZoneText = nil
+
+-- The Extra survival row: unchecked on a fresh install; a click writes prefs.solo and fires EG_PREFS_CHANGED, both ways.
+local survivalData, survivalRow, survivalInit
+for _, r in ipairs(ns.CharSettings.ROWS) do if r.key == "solo" then survivalData = r end end
+for _, box in ipairs(boxes) do
+	local frame = mock()
+	local function initSurvival() box.view.factory(function(_, init) init(frame, survivalData) end, survivalData) end
+	if pcall(initSurvival) and frame.tour then survivalRow, survivalInit = frame, initSurvival end
+end
+local survivalCheck = survivalRow.check
+function survivalCheck:SetChecked(v) self.checked = not not v end
+function survivalCheck:GetChecked() return self.checked end
+survivalInit()
+assert(ns.db.prefs.solo == false and survivalCheck.checked == false and survivalCheck:IsShown(), "off by default")
+prefsFired = 0
+survivalCheck:SetChecked(true)
+click(survivalCheck)
+assert(ns.db.prefs.solo == true and prefsFired == 1, "click: Extra survival on, prefs fired")
+survivalCheck:SetChecked(false)
+click(survivalCheck)
+assert(ns.db.prefs.solo == false and prefsFired == 2, "click again: off")
+
+-- The ignore confirm box closes with the page, so it never comes back with the next C.
+local confirmBox = ns.CharDetail.Confirm()
+confirmBox:Show()
+local shownPage = ns.CharPage.Anchors().page
+shownPage.scripts.OnHide(shownPage)
+assert(not confirmBox:IsShown(), "page hidden: the confirm box too")
+shownPage:Show()
 
 -- Show on map: the waypoint, then the world map at that map out of combat; in combat only the waypoint; a map without
 -- waypoints still opens out of combat; a failing OpenWorldMap is swallowed.
@@ -526,6 +630,17 @@ CharacterFrame.TabIndicators.isLocked = nil
 assert(tabLayer.keys.PADRSHOULDER() ~= false and page:IsShown(), "R1 on the last tab opens the page")
 local pageLayer = top()
 assert(pageLayer.owner == page and #stack == 1, "page layer replaces the tab layer")
+
+-- Y Settings, X Tracking, B back to the List tab; the header nodes are the chip, the tabs and the checkbox.
+pageLayer.keys.PAD4()
+assert(settingsView:IsShown() and not upgradesView:IsShown(), "Y: Settings")
+local keys = {}
+for _, node in ipairs(pageLayer.nodes()) do keys[#keys + 1] = node.key end
+assert(table.concat(keys, " ", 1, 5) == "chip tab:list tab:tracking tab:settings zone", table.concat(keys, " "))
+pageLayer.keys.PAD3()
+assert(trackedView:IsShown() and not settingsView:IsShown(), "X: Tracking")
+pageLayer.keys.PAD2()
+assert(upgradesView:IsShown() and not trackedView:IsShown() and T.zone:IsShown(), "B: the List tab")
 
 -- Shown: both legends and the cursor faded, again after Blizzard shows them; another panel's cursor is left.
 assert(left.alpha == 0 and right.alpha == 0 and nav.alpha == 0, "legends and cursor faded")

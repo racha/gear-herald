@@ -224,8 +224,12 @@ CharacterFrame, CharacterMicroButton = mock(), mock()
 CharacterFrame:Hide()
 page = mock()
 page:Hide()
-anchors = { page = page, tab = mock(), list = mock(page), detail = mock(page), chip = mock(page), track = mock(page), zone = mock(page), cog = mock(page) }
-W.ns.CharPage = { Anchors = function() return anchors end }
+anchors = { page = page, tab = mock(), list = mock(page), detail = mock(page), chip = mock(page), tracking = mock(page), zone = mock(page), settings = mock(page) }
+local listShown = 0
+W.ns.CharPage = { Anchors = function() return anchors end, ShowList = function()
+	listShown = listShown + 1
+	anchors.zone:Show()
+end }
 W.slash("tour")
 assert(W.said("press C to start the tour"))
 local box = W.box()
@@ -259,8 +263,14 @@ assert(not box.shown, "no step 0 or tab callout mid-tour")
 page:Show()
 W.poll()
 assert(box.shown and count.text == "4/7", "same step")
-for _ = 1, 3 do box.next.scripts.OnClick(box.next) end
-assert(count.text == "7/7" and box.next.text == "Done")
+-- The zone checkbox hides off the List tab (the Tour button is on Settings): its step selects List first.
+anchors.zone:Hide()
+box.next.scripts.OnClick(box.next)
+assert(listShown == 0 and box.point[2] == anchors.tracking, "tracking step: the tab")
+box.next.scripts.OnClick(box.next)
+assert(listShown == 1 and box.shown and count.text == "6/7" and box.point[2] == anchors.zone, "zone step: List selected, the checkbox")
+box.next.scripts.OnClick(box.next)
+assert(count.text == "7/7" and box.next.text == "Done" and box.point[2] == anchors.settings)
 box.next.scripts.OnClick(box.next)
 assert(not box.shown, "Done closes it")
 W.poll()
@@ -287,7 +297,7 @@ CharacterFrame, CharacterMicroButton = mock(), mock()
 CharacterFrame:Hide()
 page = mock()
 page:Hide()
-anchors = { page = page, tab = mock(), list = mock(page), detail = mock(page), chip = mock(page), track = mock(page), zone = mock(page), cog = mock(page) }
+anchors = { page = page, tab = mock(), list = mock(page), detail = mock(page), chip = mock(page), tracking = mock(page), zone = mock(page), settings = mock(page) }
 W.ns.CharPage = { Anchors = function() return anchors end }
 W.fire("PLAYER_ENTERING_WORLD")
 W.tick(2)
@@ -319,7 +329,7 @@ CharacterFrame, CharacterMicroButton = mock(), mock()
 CharacterFrame:Hide()
 page = mock()
 page:Hide()
-anchors = { page = page, tab = mock(), list = mock(page), detail = mock(page), chip = mock(page), track = mock(page), zone = mock(page), cog = mock(page) }
+anchors = { page = page, tab = mock(), list = mock(page), detail = mock(page), chip = mock(page), tracking = mock(page), zone = mock(page), settings = mock(page) }
 W.ns.CharPage = { Anchors = function() return anchors end }
 local pushed
 W.ns.Pad = { On = function() return true end, Push = function(layer) pushed = layer end }

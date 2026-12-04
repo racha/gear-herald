@@ -7,7 +7,7 @@
 #   tools/refresh.sh refbench                 combined benchmark with the sim truth as a source -> tools/refbench/out/
 #   tools/refresh.sh simval [force]           sim truth per case -> tools/simval/out/ (resumes from checkpoints; L60 in wowsims with EG_WOWSIMCLI)
 #   tools/refresh.sh mechanics                check the sim engine against the Forever client (needs EG_WOWSIMS = a wowsims/forever clone)
-#   tools/refresh.sh trust                    sim trust per spec and bracket -> tools/simval/out/trust.txt
+#   tools/refresh.sh trust                    sim trust per spec and bracket -> tools/simval/out/trust.txt, GearHerald/Data/Confidence.lua
 #   tools/refresh.sh fit                      the weight fitter (tools/weightfit), when it is merged
 #   tools/refresh.sh golden                   rebuild tests/golden/cases.lua from the sim truth and the sources
 #   tools/refresh.sh test                     every spec, the golden set included
@@ -98,6 +98,7 @@ step_trust() {
 	[ -f tools/simval/out/truth.lua ] || step_simval
 	sources
 	lua tools/simval/trust.lua "$REPO" sim=tools/simval/out ${A[@]+"${A[@]}"}
+	lua tools/simval/confidence.lua "$REPO" sim=tools/simval/out
 }
 
 step_refbench() {

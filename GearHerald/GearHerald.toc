@@ -4,6 +4,7 @@
 ## Author: HouseLegend
 ## Version: @project-version@
 ## SavedVariables: GearHeraldDB
+## OptionalDeps: Baganator, Bagnon, AdiBags
 ## Category: Inventory
 ## IconTexture: Interface\AddOns\GearHerald\Art\icon
 ## X-License: GPL-3.0
@@ -19,6 +20,7 @@ Data\Names.lua
 Data\Effects.lua
 Data\Enchants.lua
 Data\WeightsLeveling.lua
+Data\Confidence.lua
 Weights.lua
 Spec.lua
 Score.lua
@@ -35,6 +37,7 @@ UI\CharTracked.lua
 UI\CharPage.lua
 UI\Tooltip.lua
 UI\Arrows.lua
+UI\BagAddons.lua
 UI\Rolls.lua
 WhatsNew.lua
 UI\WhatsNew.lua

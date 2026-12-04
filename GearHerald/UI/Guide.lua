@@ -71,9 +71,9 @@ Guide.STEPS = {
 	{ key = "chip", anchor = "chip", point = "below", advance = "next", text = "Upgrades are scored for this spec. Auto follows your talents; click to pick another." },
 	{ key = "list", anchor = "list", point = "rightBottom", width = 200, advance = "next", text = "Each slot lists its best upgrades: the gain over what you wear, and how hard each is to get. Click one to see why it is better." },
 	{ key = "detail", anchor = "detail", point = "left", advance = "next", text = "Why it is better, and every way to get it. Get Item tracks it, with steps and map waypoints; the eye hides an item you don't want." },
-	{ key = "track", anchor = "track", point = "below", advance = "next", text = "Tracked gear: the items you picked with Get Item and the next step for each. A toast says when you have one." },
-	{ key = "zone", anchor = "zone", point = "below", advance = "next", text = "Only this zone: lists just what you can get here. In a dungeon, what drops inside." },
-	{ key = "cog", anchor = "cog", point = "below", advance = "done", text = "Settings: max effort, how many per slot, and which sources to prefer or avoid. The Tour button here shows this again." },
+	{ key = "track", anchor = "tracking", point = "below", advance = "next", text = "Tracking: the items you picked with Get Item and the next step for each. A toast says when you have one." },
+	{ key = "zone", anchor = "zone", point = "below", advance = "next", text = "Tick Only this zone to list just what you can get here. In a dungeon, what drops inside." },
+	{ key = "cog", anchor = "settings", point = "below", advance = "done", text = "Settings: max effort, how many per slot, and which sources to prefer or avoid. The Tour button here shows this again." },
 }
 local STEPS = Guide.STEPS
 -- Step 1 (micro) is the "0" of the tour: it has no count, the rest read 1/7 … 7/7. Back starts at 3/7.
@@ -133,6 +133,8 @@ local render
 local function move(dir)
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
 	index = Guide.NextIndex(index, #STEPS, dir)
+	-- The checkbox shows on the List tab only, and the Tour button sits on Settings: the step would wait for ever.
+	if STEPS[index].anchor == "zone" and ns.CharPage then ns.CharPage.ShowList() end
 	render()
 end
 

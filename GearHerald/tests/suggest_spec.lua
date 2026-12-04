@@ -32,6 +32,9 @@ local items = {
 	[190] = { slot = 6, cls = 4, sub = 2, rl = 10, bind = 1, stats = { agi = 20 }, src = { { t = "craft", prof = 165, skill = 100 } } },
 	[191] = { slot = 6, cls = 4, sub = 2, rl = 10, bind = 2, stats = { agi = 10 }, src = { { t = "craft", prof = 165, skill = 100 } } },
 	[192] = { slot = 1, cls = 4, sub = 2, rl = 10, stats = { agi = 10 }, src = { { t = "quest", id = 12, zone = 1436, lvl = 18, qlvl = 24 } } },
+	-- Shirt: the same gain from a quest and a vendor; effort only breaks the tie.
+	[195] = { slot = 4, cls = 4, sub = 0, rl = 10, stats = { agi = 10 }, src = { { t = "quest", id = 13, zone = 1436 } } },
+	[196] = { slot = 4, cls = 4, sub = 0, rl = 10, stats = { agi = 10 }, src = { { t = "vendor", id = 14, zone = 1436 } } },
 }
 local W = dofile(here .. "/wow.lua")(here .. "/..", { items = items, zones = zones, class = "ROGUE", level = 20 })
 local Suggest = W.ns.Suggest
@@ -54,17 +57,21 @@ local function ids(rows)
 	return table.concat(out, ",")
 end
 
--- Ordering: rank = gain / (1 + effort·0.15); the easy quest beats the 20% bigger dungeon drop; Horde quest, look-ahead
--- vendor item and plate are out.
+-- Ordering: upgrade % first; the 20% bigger dungeon drop beats the easy quest although its rank (gain / (1 + effort·0.15))
+-- is lower; Horde quest, look-ahead vendor item and plate are out.
 local chest = Suggest.For(5, ctx())
-assert(ids(chest) == "100,101", ids(chest))
-assert(chest[1].effort == 1 and chest[1].slot == 5 and chest[1].src.t == "quest" and chest[1].rank > chest[2].rank)
+assert(ids(chest) == "101,100", ids(chest))
+assert(chest[2].effort == 1 and chest[2].slot == 5 and chest[2].src.t == "quest" and chest[2].rank > chest[1].rank and chest[1].gain > chest[2].gain)
 -- srcs: every visible source easiest first, copies with their effort; the rep vendor (avoid by default) after the drop.
-local srcs = chest[2].srcs
-assert(#srcs == 2 and srcs[1].t == "drop" and srcs[1].effort == 3 and srcs[2].t == "vendor" and srcs[2].effort == 5 and chest[2].src == srcs[1])
+local srcs = chest[1].srcs
+assert(#srcs == 2 and srcs[1].t == "drop" and srcs[1].effort == 3 and srcs[2].t == "vendor" and srcs[2].effort == 5 and chest[1].src == srcs[1])
 assert(srcs[1] ~= items[101].src[1] and items[101].src[1].effort == nil, "copies, data untouched")
-assert(chest[1].empty == false and #chest[1].srcs == 1)
-assert(math.abs(chest[1].gain - W.ns.Score.Pct(5, 5, 20)) < 1e-9 and chest[2].effort == 3)
+assert(chest[2].empty == false and #chest[2].srcs == 1)
+assert(math.abs(chest[2].gain - W.ns.Score.Pct(5, 5, 20)) < 1e-9 and chest[1].effort == 3)
+-- Equal gain: the easier source first; Avoid on vendors flips the tie, but never lifts a smaller gain over a bigger one.
+assert(ids(Suggest.For(4, ctx())) == "196,195", ids(Suggest.For(4, ctx())))
+assert(ids(Suggest.For(4, ctx({ prefs = { src = { vendor = "avoid" }, maxEffort = 5 } }))) == "195,196")
+assert(ids(Suggest.For(5, ctx({ prefs = { src = { quest = "prefer" }, maxEffort = 5 } }))) == "101,100")
 -- Faction: the Horde quest shows for a Horde player.
 assert(ids(Suggest.For(5, ctx({ faction = "Horde" }))):find("^102"))
 -- Look-ahead: level 22 shows the vendor item; quest level stays measured against the player.
@@ -182,14 +189,14 @@ assert(ids(Suggest.For(5, ctx())) == "100", "ignored AH row gone")
 W.ns.AHCache = nil
 Suggest.Ignore(101, false)
 assert(Suggest.Ignored()[101] == nil and #removed == 1 and changes == 2, "restore clears, untracks nothing")
-assert(ids(Suggest.For(5, ctx())) == "100,101", "restored")
+assert(ids(Suggest.For(5, ctx())) == "101,100", "restored")
 W.ns.Track = nil
 
 -- A bind-on-pickup craft needs the profession at its rank; the bind-on-equip one shows without it.
 assert(ids(Suggest.For(6, ctx())) == "191" and ids(Suggest.For(6, ctx({ skills = { [165] = 99 } }))) == "191")
 assert(ids(Suggest.For(6, ctx({ skills = { [165] = 100 } }))) == "190,191")
--- A quest chain above the level + 3 is hidden; look-ahead to 21 reaches it.
-assert(ids(Suggest.For(1, ctx())) == "" and ids(Suggest.For(1, ctx({ level = 21 }))) == "192")
+-- A quest shows from its chain's required level (18) whatever its quest level (24) reaches; below 18 it is hidden.
+assert(ids(Suggest.For(1, ctx())) == "192" and ids(Suggest.For(1, ctx({ level = 17, playerLevel = 17 }))) == "")
 
 -- All slots: the best row per slot, sorted; the broken item is skipped with one chat line.
 local all = Suggest.For("all", ctx())
@@ -198,8 +205,8 @@ for _, r in ipairs(all) do
 	assert(not per[r.slot], "one row per slot")
 	per[r.slot] = r
 end
-assert(per[5].itemID == 100 and per[12] and per[17] and not per[7])
-for i = 2, #all do assert(all[i - 1].rank >= all[i].rank) end
+assert(per[5].itemID == 101 and per[12] and per[17] and not per[7])
+for i = 2, #all do assert(all[i - 1].gain >= all[i].gain) end
 Suggest.For("all", ctx())
 local n = 0
 for _, line in ipairs(W.lines) do if line:find("could not be scored") then n = n + 1 end end
@@ -241,7 +248,7 @@ local clientLevel = {}
 C_Item = { GetItemInfo = function(id) if clientLevel[id] then return "n", "l", 2, 20, clientLevel[id] end end }
 clientLevel[100] = 1
 W.ns.Fire("EG_ITEMS_LOADED")
-local row = Suggest.For(5, ctx())[1]
+local row = Suggest.For(5, ctx())[2]
 assert(row.itemID == 100 and row.rl == 18)
 clientLevel[103] = 20
 W.ns.Fire("EG_ITEMS_LOADED")
@@ -300,11 +307,34 @@ assert(#ticks == 0, "items we did not ask for are ignored")
 local all = SS.All()
 assert(SS.All() == all and type(all[6]) == "table" and all[12] == all[11])
 assert(#SS.Top(6, 5) == 1 and SS.Top(6, 5)[1].itemID == 300 and #SS.Top(6, 0) == 0 and #SS.Top(2, 3) == 0)
-for _, event in ipairs({ "EG_PREFS_CHANGED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN", "ZONE_CHANGED_NEW_AREA", "EG_AH_SCANNED", "PLAYER_EQUIPMENT_CHANGED" }) do
+for _, event in ipairs({ "EG_PREFS_CHANGED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN", "EG_BAGS_CHANGED", "EG_AH_SCANNED", "PLAYER_EQUIPMENT_CHANGED" }) do
 	S.ns.Fire(event)
 	assert(SS.All() ~= all, event)
 	all = SS.All()
 end
+
+-- Zone: a new area under the same zone key keeps the list; another zone key clears it.
+local zoneMap = C_Map
+S.fire("ZONE_CHANGED_NEW_AREA")
+assert(SS.All() == all, "same zone key: kept")
+C_Map = { GetBestMapForUnit = function() return 1411 end }
+S.fire("ZONE_CHANGED_NEW_AREA")
+assert(SS.All() ~= all, "another zone key clears")
+C_Map = zoneMap
+S.fire("ZONE_CHANGED_NEW_AREA")
+all = SS.All()
+
+-- Bags: a burst of BAG_UPDATE_DELAYED is one look on the next frame; without a gear change it keeps the list.
+local bagChanges = 0
+S.ns.On("EG_BAGS_CHANGED", function() bagChanges = bagChanges + 1 end)
+for _ = 1, 3 do S.fire("BAG_UPDATE_DELAYED") end
+assert(#ticks == 1, "one look per frame")
+table.remove(ticks, 1)()
+all = SS.All()
+bagChanges = 0
+S.fire("BAG_UPDATE_DELAYED")
+table.remove(ticks, 1)()
+assert(SS.All() == all and bagChanges == 0, "no gear change: kept")
 
 -- Ratings: COMBAT_RATING_UPDATE clears only when the hit, expertise or defense totals change; in combat it waits for
 -- PLAYER_REGEN_ENABLED.
@@ -355,6 +385,13 @@ Q.login()
 issecretvalue = function(v) return v == "secret" end
 local qc = Q.ns.Suggest.Context()
 assert(qc.skills[165] == 95 and qc.skills[164] == false and qc.standing[72] == 6 and qc.standing[47] == false and qc.done[7] == true and qc.done[8] == false and qc.onQuest[7] == false)
+-- count (bags and bank) and currency read 0 when the call fails, is missing or answers a secret.
+C_Item.GetItemCount = function(id, bank) return bank and (id == 5 and 3 or id == 6 and "secret") or 0 end
+C_CurrencyInfo = { GetCurrencyInfo = function(id) return id == 3469 and { quantity = 30 } or nil end }
+qc = Q.ns.Suggest.Context()
+assert(qc.count(5) == 3 and qc.count(6) == 0 and qc.count(7) == 0 and qc.currency(3469) == 30 and qc.currency(1) == 0)
+C_CurrencyInfo = nil
+assert(Q.ns.Suggest.Context().currency(3469) == 0, "no currency API")
 issecretvalue = nil
 
 -- Context level: own level plus prefs.ahead, at most 60; an explicit level wins; playerLevel stays.
@@ -429,5 +466,80 @@ rings[11] = nil
 local offered
 for _, r in ipairs(M.ns.Suggest.For(12, mage)) do offered = offered or r.itemID == 6750 end
 assert(offered, "not worn: offered")
+
+-- Class-quest chain: Rage of the Storm (280604, level 30, chain to 43) is listed for an Enhancement shaman at 32.
+local SH = dofile(here .. "/wow.lua")(here .. "/..", { items = full.Items, zones = zonesFull.Zones, class = "SHAMAN", level = 32 })
+SH.login()
+local weak = { [16] = { slot = 17, cls = 2, sub = 5, stats = {}, dps = 5, spd = 3.5 } }
+local storm
+for _, r in ipairs(SH.ns.Suggest.For(16, ctx({ class = "SHAMAN", spec = "enh", level = 32, playerLevel = 32, zone = nil, cont = nil, equipped = weak }))) do storm = storm or r.itemID == 280604 and r end
+assert(storm and storm.src.id == 96016, "Rage of the Storm listed from the Alliance quest")
+
+-- Hunters at 20, 30 and 40 with nothing worn: the ranged list holds bows, guns and crossbows only; the top 5 main-hand
+-- rows all carry stats (a statless 2H axe ranked #2 at 30 on its Rend proc).
+local HU = dofile(here .. "/wow.lua")(here .. "/..", { items = full.Items, zones = zonesFull.Zones, class = "HUNTER", level = 40, effects = true })
+HU.login()
+for _, L in ipairs({ 20, 30, 40 }) do
+	local hc = ctx({ class = "HUNTER", spec = "bm", level = L, playerLevel = L, zone = nil, cont = nil, equipped = {} })
+	for _, r in ipairs(HU.ns.Suggest.For(18, hc)) do
+		local it = full.Items[r.itemID]
+		assert(it.slot ~= 25 and (it.sub == 2 or it.sub == 3 or it.sub == 18), "hunter ranged L" .. L .. ": " .. r.itemID)
+	end
+	for i, r in ipairs(HU.ns.Suggest.For(16, hc)) do
+		if i > 5 then break end
+		local stats = full.Items[r.itemID].stats or {}
+		assert(next(stats) or full.Items[r.itemID].rs, "hunter main hand L" .. L .. ": statless " .. r.itemID)
+	end
+end
+
+-- Fury with the sim kits' one-hand pairs worn (tools/simval L30-L60 baselines): a 2H gains more than a one-hander only
+-- when it beats that one-hander plus the worn off hand by Gear Herald's own values. At 40 and 50 the sim scores
+-- Fiery War Axe (870) and Taran Icebreaker (2915) below that pair and Bloodrazor (809) +17 DPS: a one-hander leads.
+-- With nothing worn each hand is scored against an empty slot and a 2H leads, as a fresh character's lists show.
+local WA = dofile(here .. "/wow.lua")(here .. "/..", { items = full.Items, zones = zonesFull.Zones, class = "WARRIOR", level = 40, effects = true })
+WA.login()
+local function entry(id)
+	local e = { itemID = id }
+	for k, v in pairs(full.Items[id]) do e[k] = v end
+	return e
+end
+local FURY_PAIRS = { [30] = { 6220, 4446 }, [40] = { 282550, 11856 }, [50] = { 282010, 17738 }, [60] = { 287045, 12797 } }
+for L, pair in pairs(FURY_PAIRS) do
+	local equipped = { [16] = entry(pair[1]), [17] = entry(pair[2]) }
+	local st = WA.ns.Score.Build({ class = "WARRIOR", spec = "fury", level = L, equipped = equipped, totals = {} })
+	local list = WA.ns.Suggest.For(16, ctx({ class = "WARRIOR", spec = "fury", level = L, playerLevel = L, zone = nil, cont = nil, equipped = equipped, totals = {} }))
+	local oh = st.wornValue[17]
+	for _, two in ipairs(list) do
+		if full.Items[two.itemID].slot == 17 then
+			local v2 = WA.ns.Score.Value(entry(two.itemID), st, 16)
+			for _, one in ipairs(list) do
+				local v1 = full.Items[one.itemID].slot ~= 17 and WA.ns.Score.Value(entry(one.itemID), st, 16)
+				assert(not v1 or two.gain <= one.gain or v2 > v1 + oh, ("fury L%d: 2H %d over %d + worn off hand"):format(L, two.itemID, one.itemID))
+			end
+		end
+	end
+	if L == 40 or L == 50 then assert(full.Items[list[1].itemID].slot ~= 17, ("fury L%d: #1 main hand %d is a 2H"):format(L, list[1].itemID)) end
+	if L == 50 then assert(list[2].itemID == 809 or list[1].itemID == 809 or list[3].itemID == 809, "fury L50: Bloodrazor in the top 3") end
+end
+
+-- Physical specs at 30-60 with nothing worn: the #1 main hand is never a caster weapon
+-- (spell power or Intellect, no Strength, Agility, attack power, crit or hit: Fist of Cenarius 21188, sp and crit on a 3.5 s
+-- mace, sims +50 for arms at 60). Kindling Stave (11750) led the feral cat list at 50 on
+-- Ignition, a spell-cast proc a cat never fires; the sim scores it -0.5 DPS and Taran Icebreaker (2915) +16.8.
+local DR = dofile(here .. "/wow.lua")(here .. "/..", { items = full.Items, zones = zonesFull.Zones, class = "DRUID", level = 50, effects = true })
+DR.login()
+local PHYSICAL = { WARRIOR = { WA, { "arms", "fury" } }, DRUID = { DR, { "feralcat", "feralbear" } } }
+for class, kit in pairs(PHYSICAL) do
+	local E, keys = kit[1], kit[2]
+	for _, key in ipairs(keys) do
+		for _, L in ipairs({ 30, 40, 50, 60 }) do
+			local top = E.ns.Suggest.For(16, ctx({ class = class, spec = key, level = L, playerLevel = L, zone = nil, cont = nil, equipped = {}, totals = {} }))[1]
+			local s = full.Items[top.itemID].stats or {}
+			assert(s.str or s.agi or s.ap or s.crit or s.hit or not (s.sp or s.int), ("%s/%s L%d: caster weapon %d is the #1 main hand"):format(class, key, L, top.itemID))
+		end
+	end
+end
+local cat = ctx({ class = "DRUID", spec = "feralcat", level = 50, playerLevel = 50, zone = nil, cont = nil, equipped = {}, totals = {} })
+for i, r in ipairs(DR.ns.Suggest.For(16, cat)) do if i <= 3 then assert(r.itemID ~= 11750, "feral cat L50: Kindling Stave in the top 3") end end
 
 io.stdout:write("suggest_spec: all checks passed\n")

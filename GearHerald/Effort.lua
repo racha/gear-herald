@@ -3,9 +3,12 @@
 --                             event unknown. Any source with src.evt is "event" (hidden by default). A vendor with
 --                             src.pvp is "pvp"; a vendor or quest with src.rep = { f, s } "rep" until ctx.standing[f]
 --                             reaches s, then "vendor" or "quest".
---   Effort.Of(src, ctx, bop?) 0..5, or nil when hidden (preference Never, over max effort, outside "only this zone",
---                             quest already done, a bop craft whose profession or rank ctx.skills lacks, a quest chain
---                             whose src.qlvl, else src.lvl, is above ctx.level + 3 and not in the log). ctx = { level, playerLevel?, zone, cont, money?, skills = { [prof] =
+--   Effort.Of(src, ctx, bop?, il?) 0..5, or nil when hidden (a drop or chest from a raid not open on Forever or a world
+--                             boss, a quest reward or non-PvP vendor item whose item level il is RAID_QUEST_IL or more,
+--                             preference Never, over max effort, outside "only this zone", quest already done, a bop craft
+--                             whose profession or rank ctx.skills lacks, a quest whose src.lvl (the chain's highest
+--                             required level) is above ctx.level and not in the log).
+--                             ctx = { level, playerLevel?, zone, cont, money?, skills = { [prof] =
 --                             rank }?, standing = { [factionID] = reaction }?, done = { [questID] = bool }?, onQuest =
 --                             { [questID] = bool }?, prefs? } (prefs default to ns.db.prefs, a missing kind to
 --                             ns.DEFAULT_PREFS). Quest in the log -1; quest that needs an item first (src.need) +1;
@@ -15,7 +18,7 @@
 --                             through look-ahead); dungeon or raid above the player's level +1. A quest whose chain starts
 --                             with an item from an instance (src.from = "dungeon" | "raid") is at least that instance's
 --                             base before preferences and max effort.
---   Effort.Best(srcs, ctx, faction, bop?)  (bop as in Of) the easiest visible source, its effort, and up to 3 visible sources easiest first
+--   Effort.Best(srcs, ctx, faction, bop?, il?)  (bop and il as in Of) the easiest visible source, its effort, and up to 3 visible sources easiest first
 --                             (copies with .effort set; data order breaks ties); other-faction and quests whose class
 --                             mask (src.cls) excludes ctx.class are skipped.
 --   Effort.Here(src, ctx)     true when the source is placed in the player's zone (an instance from its entrance zone too); false without
@@ -32,6 +35,18 @@ local K = 0.15
 local BASE = { bag = 0, bank = 1, ah = 1, vendor = 1, quest = 2, world = 3, rare = 3, craft = 3, event = 3, unknown = 3, dungeon = 4, rep = 4, raid = 5, pvp = 5 }
 local PREF = { prefer = -1, normal = 0, avoid = 2 }
 local NONE = {}
+-- Raids not open on Forever (2026-12-03: the first raids, Barrow Deeps, Hyjal Summit and Onyxia's Lair, open 12-09; the classic
+-- raids have no date). Their drops and the world bosses' are hidden whatever the preferences; open a raid by removing its zone.
+local CLOSED = { [166] = true, [232] = true, [247] = true, [287] = true, [320] = true }
+-- Every quest reward from item level 70 up needs one of those raids (2026-12-03, 197 sources): Naxxramas tier 3 through the
+-- Argent Dawn, Temple of Ahn'Qiraj turn-ins, the Ahn'Qiraj Cenarion and Bronze Dragonflight quests in Tanaris and Silithus,
+-- the Glacial set (Frozen Runes), the Fall of Ossirian, Zul'Gurub heads, Lord of Blackrock (Nefarian's head), Nefarius's
+-- Corruption, the Nightmare dragons in Moonglade and Thunderfury. Open content's quest gear tops out about 65. Vendors the
+-- same (25 sources): Naxxramas tier 3 at Light's Hope (Naxxramas tokens) and the Brood of Nozdormu rings (AQ40 reputation);
+-- the one open item it also hides is Sun Shades (208424, il 100 novelty, armor only). PvP vendors are open content.
+-- ponytail: item level stands in for "this quest needs a raid"; upgrade path: mark raid-linked quests in tools/build-data.lua
+-- from QuestieDB's objective/source items.
+local RAID_QUEST_IL = 70
 
 local function zoneOf(id) return id and ns.Zones and ns.Zones[id] end
 
@@ -77,6 +92,11 @@ local function modifiers(src, ctx, kind)
 	local chance = src.chance
 	if chance then n = n + (chance < 1 and 2 or chance < 5 and 1 or 0) end
 	if src.cost and ctx.money and src.cost > ctx.money * 0.1 then n = n + 1 end
+	-- A token or currency price adds one unless you already hold enough of each (an unknown count needs at least one).
+	for _, p in ipairs(src.pay or NONE) do
+		local have = p.c and ctx.currency and ctx.currency(p.c) or p.i and ctx.count and ctx.count(p.i)
+		if not have or have < (p.n or 1) then return n + 1 end
+	end
 	return n
 end
 
@@ -86,15 +106,19 @@ local function sameZone(src, ctx) return src.t == "bag" or Effort.Here(src, ctx)
 
 function Effort.Here(src, ctx) return ctx.zone ~= nil and src.zone ~= nil and distance(src, ctx) < 0 end
 
-function Effort.Of(src, ctx, bop)
+function Effort.Of(src, ctx, bop, il)
 	local kind = Effort.Kind(src, ctx)
 	local base = BASE[kind]
 	if not base or (kind == "quest" and src.id and (ctx.done or NONE)[src.id]) then return nil end
+	local t = src.t
+	if (t == "drop" or t == "object") and CLOSED[src.zone] or t == "drop" and src.boss and not src.inst then return nil end
+	if (t == "quest" or t == "vendor" and not src.pvp) and (il or 0) >= RAID_QUEST_IL then return nil end
 	local unskilled = src.prof and ((ctx.skills or NONE)[src.prof] or 0) < (src.skill or 1)
 	if unskilled and (kind == "quest" or (kind == "craft" and bop)) then return nil end
-	-- A chain more than 3 levels above the (look-ahead) level is out of reach for now, as Forever Leveling BiS rules it.
+	-- A quest shows once the look-ahead level reaches the chain's required level (src.lvl, the highest across the chain);
+	-- its quest level only makes it harder (modifiers), never hides it.
 	local at = ctx.level or ctx.playerLevel
-	if kind == "quest" and at and (src.qlvl or src.lvl or 0) > at + 3 and not (src.id and (ctx.onQuest or NONE)[src.id]) then return nil end
+	if kind == "quest" and at and (src.lvl or 0) > at and not (src.id and (ctx.onQuest or NONE)[src.id]) then return nil end
 
 	local prefs = ctx.prefs or (ns.db and ns.db.prefs) or NONE
 	local pref = (prefs.src or NONE)[kind] or ((ns.DEFAULT_PREFS or NONE).src or NONE)[kind] or "normal"
@@ -110,11 +134,11 @@ end
 
 local FACTION, MAX_LISTED = { Alliance = 1, Horde = 2 }, 3
 
-function Effort.Best(srcs, ctx, faction, bop)
+function Effort.Best(srcs, ctx, faction, bop, il)
 	local mine, list, at = FACTION[faction], {}, {}
 	for i, src in ipairs(srcs or NONE) do
 		local locked = src.cls and ns.Score and not ns.Score.ClassAllowed(src.cls, ctx.class)
-		local n = not locked and not (src.fac and mine and src.fac ~= mine) and Effort.Of(src, ctx, bop)
+		local n = not locked and not (src.fac and mine and src.fac ~= mine) and Effort.Of(src, ctx, bop, il)
 		if n then
 			local copy = {}
 			for k, v in pairs(src) do copy[k] = v end

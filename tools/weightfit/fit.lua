@@ -18,6 +18,11 @@
 --   (default 3), --only CLASS/spec[,CLASS/spec…] (fit: the other specs keep their lines in the data file; compare: those
 --   specs only), --start easygear|leveling (default easygear; leveling starts and anchors each bracket at the shipped
 --   Leveling bracket with its suffix rule, Gear Herald's where the spec has none), --dry (no data file), --tag <s> (out/fit<s>.txt).
+--   fit --target target_sim.lua  sim-direct: per spec with validated wowsims cells, fit every bracket (10-14 … 55-59, 60)
+--         to those cells, with an L2 pull between adjacent brackets (--smooth, default 1) and the shipped bracket as the
+--         prior only where a bracket has no cell; frozen, level (fit without L40, score L40) and L60 leave-one-slot-out
+--         holdouts; a spec is adopted only when the holdouts' in3 rises, keep does not fall and golden gets no new failure.
+--         --agree <refbench args file> adds the refbench agreement (info only). Writes out/fitsim<tag>.txt.
 -- The fit reads the targets' picks only; the numbers it writes come from our optimiser, starting from our own weights.
 local HERE = arg[0]:match("^(.*)[/\\]") or "."
 local REPO = assert(arg[1], "usage: lua " .. arg[0] .. " <GearHerald dir> <target source dir> [fit|compare|check] [options]")
@@ -71,7 +76,7 @@ for upTo = 14, 59, 5 do BRACKETS[#BRACKETS + 1] = { upTo = upTo, levels = { upTo
 local FIT_LEVELS = {}
 for _, b in ipairs(BRACKETS) do for _, L in ipairs(b.levels) do FIT_LEVELS[#FIT_LEVELS + 1] = L end end
 local fxData = {}
-if L60 then assert(loadfile(REPO .. "/Data/Effects.lua"))("GearHerald", fxData) end
+if L60 or target.direct then assert(loadfile(REPO .. "/Data/Effects.lua"))("GearHerald", fxData) end
 local function hasFx(id) return items[id] and (items[id].set or items[id].fx) or (fxData.Effects or {})[id] ~= nil end
 target.load(SOURCE, { levels = FIT_LEVELS, repo = REPO, hasFx = hasFx })
 -- Every weight key the engine reads; spdmg and sp_<school> are derived from sp (Score.lua weightOf), so not keys here.
@@ -153,7 +158,6 @@ local function collect(case)
 
 	local st = Score.Build({ class = case.class, spec = case.spec, level = case.level, solo = false, equipped = {}, totals = {}, weights = { profile = "easygear" } })
 	local w0 = st.w
-	local unit = Score.Pct(1, 0, case.level)
 	local cands = {}
 	for _, row in ipairs(rows) do
 		local item, data = seen[row.itemID] or items[row.itemID], items[row.itemID]
@@ -162,7 +166,7 @@ local function collect(case)
 		local fx = Score.Fx(item, st, row.slot)
 		st.w = ONES
 		local base = pool and copy(item, { stats = data.stats, rsMean = false }) or item
-		local cand = { id = row.itemID, eff = row.effort, rl = row.rl, f = ns.Effort.Rank(unit, row.effort), fx = fx, c = coefs(ns, base, st, row.slot), inPool = target.filter(case, row.itemID) }
+		local cand = { id = row.itemID, eff = row.effort, rl = row.rl, fx = fx, c = coefs(ns, base, st, row.slot), inPool = target.filter(case, row.itemID) }
 		if pool then
 			cand.sBest, cand.cBest, cand.cMean = {}, cand.c, coefs(ns, item, st, row.slot)
 			for _, sid in ipairs(pool) do
@@ -235,7 +239,7 @@ local function ranked(case, k, d, pool)
 		if not pool or c.inPool then
 			local v = valueOf(c, k, d)
 			if v > 0 then
-				local r = v * c.f
+				local r = v
 				local n = #top
 				if n < TOP or before(c, r, top[n], ranks[n]) then
 					local i = math.min(n, TOP - 1) + 1
@@ -825,17 +829,17 @@ local function better60(a, b)
 	return a.id < b.id
 end
 
--- The real engine's ranking of each case's simmed items with w as the 60 bracket: Score.Judge gain, Suggest's rank and order.
+-- The real engine's ranking of each case's simmed items with w as the 60 bracket: Score.Judge gain, Suggest's order.
 local function rank60(ns, class, key, cases, w)
 	inject(ns, class, key, w)
-	local Score, rank = ns.Score, ns.Effort.Rank
+	local Score = ns.Score
 	local st = Score.Build({ class = class, spec = key, level = 60, solo = false, equipped = {}, totals = {} })
 	local out = {}
 	for i, case in ipairs(cases) do
 		local rows = {}
 		for _, c in ipairs(case.cands) do
 			local v = Score.Judge(c.item, st, c.only)
-			if v.canUse and v.upgrade then rows[#rows + 1] = { id = c.id, r = rank(v.gain, c.effort), effort = c.effort, rl = c.rl } end
+			if v.canUse and v.upgrade then rows[#rows + 1] = { id = c.id, r = v.gain, effort = c.effort, rl = c.rl } end
 		end
 		table.sort(rows, better60)
 		local ids = {}
@@ -1038,7 +1042,355 @@ local function fit60()
 	out:close()
 end
 
-if L60 then
+---------------------------------------------------------------------------------------------------------------------
+-- Sim-direct: the validated wowsims cells as the target (target_sim.lua)
+
+local SMOOTH = tonumber(OPT.smooth or 1)
+local LEVEL_HOLD = 40
+-- Solo DPS sims see no survival: these keep the prior (consensus, leveling floors), or a no-cell bracket's blend.
+local SIM_FIXED = { sta = true, armor = true, hp5 = true }
+local SIM_BRACKETS = { { upTo = 60, levels = { 60 } } }
+for i, b in ipairs(BRACKETS) do table.insert(SIM_BRACKETS, i, b) end
+
+local function steps(c, scale) return { c * 0.5, c * 0.75, c * 1.25, c * 1.5, c * 2, c + 0.1 * scale, c - 0.1 * scale, c + 0.3 * scale, 0 } end
+
+-- Score.Resolve's survival floors on a fitted bracket below 60, so the fast model ranks as the engine does.
+local function floored(spec, w, upTo)
+	if upTo >= 60 then return w end
+	local m, tank = engine(spec.class).LevelMods, spec.tank
+	return copy(w, { sta = math.max(w.sta or 0, m.sta), hp5 = math.max(w.hp5 or 0, tank and m.tankHp5 or m.hp5), armor = math.max(w.armor or 0, tank and m.tankArmor or spec.role == "healer" and m.healerArmor or m.armor) })
+end
+
+-- One bracket on its sim cells, from w: fit's step set, floors (from the prior) and cap, with an L2 pull toward each
+-- adjacent bracket (smoothness) instead of the prior. Below 60, fit's main-vs-secondary clamp.
+local function descendSim(spec, cells, w, prior, nbs, keys, log, upTo)
+	local main = mainOf(spec)
+	local scale = math.max(prior[main] or 0, 0.1)
+	local floor, cap, n = {}, 3 * scale, #cells
+	for k in pairs(ATTR) do if k == main or (prior[k] or 0) >= 0.5 * (prior[main] or 0) then floor[k] = (k == main and 0.5 or 0.25) * (prior[k] or 0) end end
+	w = copy(w, {})
+	local function pen(k, v)
+		local p = 0
+		for _, nb in ipairs(nbs) do
+			for _, key in ipairs(keys) do p = p + (((key == k and v or w[key] or 0) - (nb[key] or 0)) / scale) ^ 2 end
+		end
+		return SMOOTH * p / math.max(n, 1)
+	end
+	prime(cells, floored(spec, w, upTo))
+	local J = target.score(results(cells)) - pen()
+	for _ = 1, 4 do
+		local moved = false
+		for _, k in ipairs(keys) do
+			local c = w[k] or 0
+			local bestJ, bestV = J, nil
+			for _, v in ipairs(steps(c, scale)) do
+				v = math.max(floor[k] or 0, math.min(cap, v))
+				if math.abs(v - c) > 1e-9 then
+					local j = target.score(results(cells, k, v - c)) - pen(k, v)
+					if j > bestJ + 1e-9 then bestJ, bestV = j, v end
+				end
+			end
+			if bestV then
+				w[k], J, moved = bestV, bestJ, true
+				prime(cells, floored(spec, w, upTo))
+			end
+		end
+		if not moved then break end
+	end
+	local m = w[main] or 0
+	for _, k in ipairs(upTo < 60 and keys or {}) do
+		if SECONDARY[k] and (w[k] or 0) > m then
+			local cost = (target.agree(results(cells)) - target.agree(results(cells, k, m - w[k]))) * n
+			if log then log[#log + 1] = ("%s/%s %d: %s %.2f > %s %.2f %s (clamping costs %.0f cells)"):format(spec.class, spec.key, upTo, k, w[k], main, m, cost >= 2 and "kept" or "clamped", cost) end
+			if cost < 2 then
+				w[k] = m
+				prime(cells, floored(spec, w, upTo))
+			end
+		end
+	end
+	for k, v in pairs(w) do w[k] = round(v) end
+	return w
+end
+
+-- A bracket with no cell: the minimum of the prior pull (lambda) plus the pulls toward its neighbours (smooth).
+local function blend(prior, nbs)
+	local w, keys = {}, {}
+	for k in pairs(prior) do keys[k] = true end
+	for _, nb in ipairs(nbs) do for k in pairs(nb) do keys[k] = true end end
+	for k in pairs(keys) do
+		local s = LAMBDA * (prior[k] or 0)
+		for _, nb in ipairs(nbs) do s = s + SMOOTH * (nb[k] or 0) end
+		w[k] = round(s / (LAMBDA + SMOOTH * #nbs))
+	end
+	return w
+end
+
+-- Every bracket of the spec on the training cells (Gauss-Seidel, 3 sweeps): w[i] per bracket of sb.
+local function chain(spec, sb, train, log)
+	local w, mine = {}, {}
+	for i, b in ipairs(sb) do w[i], mine[i] = b.prior, {} end
+	for _, c in ipairs(train) do table.insert(mine[c.bi], c) end
+	for sweep = 1, 3 do
+		for i, b in ipairs(sb) do
+			local nbs = {}
+			if w[i - 1] then nbs[#nbs + 1] = w[i - 1] end
+			if w[i + 1] then nbs[#nbs + 1] = w[i + 1] end
+			w[i] = #mine[i] > 0 and descendSim(spec, mine[i], w[i], b.prior, nbs, b.keys, sweep == 3 and log, b.upTo) or blend(b.prior, nbs)
+		end
+	end
+	return w
+end
+
+-- The spec's Leveling entry swapped for entry (nil: as shipped) while fn runs.
+local function withEntry(ns, class, key, entry, fn)
+	local prof, s = ns.WeightProfiles.leveling[class], ns.Weights[class][key]
+	local keep = prof[key]
+	if entry then prof[key] = setmetatable({ max = s.max, brackets = entry.brackets, fitted = true, suffix = entry.suffix }, { __index = s }) end
+	ns.Fire("EG_WEIGHTS_CHANGED")
+	local ok, r = pcall(fn)
+	prof[key] = keep
+	ns.Fire("EG_WEIGHTS_CHANGED")
+	assert(ok, r)
+	return r
+end
+
+-- Suggest.For on each cell (fresh character), as target.eval rows.
+local function realEval(ns, class, key, cells, entry)
+	return withEntry(ns, class, key, entry, function()
+		local out = {}
+		for i, c in ipairs(cells) do
+			local ids = {}
+			for j, r in ipairs(ns.Suggest.For(c.slot, ctxFor(class, key, c.level))) do ids[j] = r.itemID end
+			out[i] = target.eval(c, ids)
+		end
+		return out
+	end)
+end
+
+-- Golden cases of the spec that fail under entry and are not known failures (tests/golden_spec.lua; no suffix pools there).
+local GOLDEN, SLOT_ID = nil, {}
+for _, s in ipairs(SLOTS) do SLOT_ID[s[1]] = s[2] end
+local function goldenBroken(ns, class, key, entry)
+	GOLDEN = GOLDEN or dofile(REPO .. "/tests/golden/cases.lua").cases
+	local pools, sfx = ns.SuffixPools, ns.Suffixes
+	ns.SuffixPools, ns.Suffixes = nil, nil
+	local n = 0
+	local broken = withEntry(ns, class, key, entry, function()
+		local out = {}
+		for _, g in ipairs(GOLDEN) do
+			if g[1] == class and g[2] == key and not g.known then
+				n = n + 1
+				local rows, ok = ns.Suggest.For(SLOT_ID[g[4]], ctxFor(class, key, g[3])), false
+				for i = 1, math.min(3, #rows) do if rows[i].itemID == g[5] then ok = true end end
+				if not ok then out[("L%d %s %d"):format(g[3], g[4], g[5])] = true end
+			end
+		end
+		return out
+	end)
+	ns.SuffixPools, ns.Suffixes = pools, sfx
+	return broken, n
+end
+
+local function sum(evals)
+	local s = { n = #evals, top1 = 0, in3 = 0, keep = 0 }
+	for _, e in ipairs(evals) do s.top1, s.in3, s.keep = s.top1 + e.top1, s.in3 + e.in3, s.keep + e.keep end
+	return s
+end
+
+local function fitSim()
+	local t0 = os.clock()
+	local report, log, adopted = {}, {}, {}
+	local agree = OPT.agree and dofile(HERE .. "/target_refbench.lua")
+	if agree then agree.load(OPT.agree, { repo = REPO }) end
+	local function pct(s, k) return s.n > 0 and ("%5.1f"):format(100 * s[k] / s.n) or "    -" end
+	for _, s in ipairs(SPECS) do
+		local class, key = s[1], s[2]
+		local cells = target.cells(class, key)
+		local drop = target.dropped[class .. "/" .. key]
+		if #cells == 0 then
+			report[#report + 1] = ("%s/%s  no validated sim cell (mob-type #1 dropped %d); keeps its shipped line"):format(class, key, drop.mob)
+		else
+			local ns = engine(class)
+			local spec = copy(ns.Weights[class][key], { class = class, key = key })
+			local shippedEntry = (ns.WeightsLeveling[class] or {})[key]
+			local best = shippedEntry and shippedEntry.suffix == "best"
+			local shippedAt = {}
+			for _, b in ipairs(shippedEntry and shippedEntry.brackets or {}) do shippedAt[b.upTo] = b.stats end
+			local has = {}
+			for _, c in ipairs(cells) do
+				collect(c)
+				local kept = {}
+				for _, x in ipairs(c.cands) do if c.d[x.id] then kept[#kept + 1] = x end end
+				c.cands = kept
+				variant({ c }, best)
+				has[c.level >= 60 and 60 or 0] = true
+			end
+			-- The 60 bracket takes part only when shipped or simmed; without it, 60 stays Gear Herald's table.
+			local sb = {}
+			for _, b in ipairs(SIM_BRACKETS) do
+				if b.upTo < 60 or shippedAt[60] or has[60] then
+					sb[#sb + 1] = { upTo = b.upTo, prior = copy(shippedAt[b.upTo] or (b.upTo == 60 and spec.max or ns.Score.Resolve(spec, b.levels[1], false)), {}) }
+				end
+			end
+			for _, c in ipairs(cells) do
+				for i, b in ipairs(sb) do if not c.bi and c.level <= b.upTo then c.bi = i end end
+			end
+			for i, b in ipairs(sb) do
+				local used = {}
+				for k, v in pairs(b.prior) do if v ~= 0 then used[k] = true end end
+				for _, c in ipairs(cells) do
+					if c.bi == i then for _, x in ipairs(c.cands) do for k in pairs(x.c) do used[k] = true end end end
+				end
+				-- fit's rules, except that a feral form may weigh weapon DPS (the engine prices the cat paw on it), from 0.
+				for k, v in pairs(spec.max) do if v == 0 then used[k] = nil end end
+				local off = (spec.role == "caster" or spec.role == "healer") and OFF.caster or NO_MANA[class] and OFF.nomana or {}
+				for k in pairs(off) do used[k] = nil end
+				if not spec.tank then for k in pairs(AVOID) do used[k] = nil end end
+				used.wand = nil
+				for k in pairs(SIM_FIXED) do used[k] = nil end
+				b.keys = {}
+				for _, k in ipairs(KEYS) do if used[k] then b.keys[#b.keys + 1] = k end end
+			end
+			local function entryOf(w)
+				local e = { suffix = shippedEntry and shippedEntry.suffix, brackets = {} }
+				for i, b in ipairs(sb) do e.brackets[i] = { upTo = b.upTo, stats = w[i] } end
+				return e
+			end
+
+			local train, hold, lvTrain, lvCells, train60 = {}, {}, {}, {}, {}
+			for _, c in ipairs(cells) do
+				if c.held then hold[#hold + 1] = c else train[#train + 1] = c end
+				if c.level == LEVEL_HOLD and not c.held then lvCells[#lvCells + 1] = c elseif not c.held then lvTrain[#lvTrain + 1] = c end
+				if c.level == 60 and not c.held then train60[#train60 + 1] = c end
+			end
+			local w = chain(spec, sb, train, log)
+			local fitted = entryOf(w)
+			local wLv = #lvCells > 0 and chain(spec, sb, lvTrain) or nil
+
+			-- At 60, leave one slot out: the 60 bracket refitted without the slot's cell, the other brackets as fitted.
+			local loso = {}
+			if #train60 > 1 then
+				local i60, e = #sb, copy(fitted, {})
+				for j, c in ipairs(train60) do
+					local rest = {}
+					for q, o in ipairs(train60) do if q ~= j then rest[#rest + 1] = o end end
+					local bs = copy(fitted.brackets, {})
+					bs[i60] = { upTo = 60, stats = descendSim(spec, rest, w[i60], sb[i60].prior, { w[i60 - 1] }, sb[i60].keys, nil, 60) }
+					e.brackets = bs
+					loso[j] = realEval(ns, class, key, { c }, e)[1]
+				end
+			end
+
+			local A = { train = sum(realEval(ns, class, key, train)), hold = sum(realEval(ns, class, key, hold)), lv = sum(realEval(ns, class, key, lvCells)), loso = sum(realEval(ns, class, key, #loso > 0 and train60 or {})) }
+			local B = { train = sum(realEval(ns, class, key, train, fitted)), hold = sum(realEval(ns, class, key, hold, fitted)), lv = sum(wLv and realEval(ns, class, key, lvCells, entryOf(wLv)) or {}), loso = sum(loso) }
+			for _, X in ipairs({ A, B }) do
+				X.pool = { n = 0, top1 = 0, in3 = 0, keep = 0 }
+				for _, part in ipairs({ "hold", "lv", "loso" }) do for k, v in pairs(X[part]) do X.pool[k] = X.pool[k] + v end end
+			end
+			local brokenA = goldenBroken(ns, class, key, nil)
+			local brokenB, nGolden = goldenBroken(ns, class, key, fitted)
+			local new = {}
+			for k in pairs(brokenB) do if not brokenA[k] then new[#new + 1] = k end end
+			table.sort(new)
+
+			-- The fast model against Suggest.For on the fitted weights: top-3 (simmed items) mismatches.
+			local drift = 0
+			withEntry(ns, class, key, fitted, function()
+				for _, c in ipairs(cells) do
+					prime({ c }, floored(spec, w[c.bi], sb[c.bi].upTo))
+					local fast, real = {}, {}
+					for _, id in ipairs(ranked(c)) do if #fast < 3 then fast[#fast + 1] = id end end
+					for _, r in ipairs(ns.Suggest.For(c.slot, ctxFor(class, key, c.level))) do if c.d[r.itemID] and #real < 3 then real[#real + 1] = r.itemID end end
+					if table.concat(fast, ",") ~= table.concat(real, ",") then
+						drift = drift + 1
+						if OPT.verbose then say(("  drift %s: fast %s real %s"):format(c.key, table.concat(fast, ","), table.concat(real, ","))) end
+						if OPT.verbose == "2" then
+							for _, x in ipairs(c.cands) do say(("    cand %d v %.2f eff %s fx %.2f"):format(x.id, valueOf(x), tostring(x.eff), x.fx)) end
+							for _, r in ipairs(ns.Suggest.For(c.slot, ctxFor(class, key, c.level))) do if c.d[r.itemID] then say(("    real %d gain %.2f effort %s"):format(r.itemID, r.gain or -1, tostring(r.effort))) end end
+						end
+					end
+				end
+			end)
+
+			local why
+			if A.pool.n == 0 then why = "no holdout cell"
+			elseif B.pool.in3 <= A.pool.in3 then why = ("holdout in3 %d -> %d of %d, not up"):format(A.pool.in3, B.pool.in3, A.pool.n)
+			elseif B.pool.keep < A.pool.keep - 1e-9 then why = ("holdout keep %.1f -> %.1f, down"):format(100 * A.pool.keep / A.pool.n, 100 * B.pool.keep / B.pool.n)
+			elseif #new > 0 then why = ("golden: %d new failure(s): %s"):format(#new, table.concat(new, ", "))
+			elseif not shippedEntry then why = "no shipped line to replace" end
+			if not why then adopted[class .. "/" .. key] = fitted end
+
+			local missing = 0
+			for _, c in ipairs(cells) do
+				local found = false
+				for _, x in ipairs(c.cands) do found = found or x.id == c.best end
+				if not found then missing = missing + 1 end
+			end
+			local lines = { ("%s/%s  %d cells: train %d, frozen holdout %d, level holdout L%d %d, L60 LOSO %d; dropped mob-type #1 %d; effect #1 %d (kept); sim #1 not in our rows %d  %s"):format(
+				class, key, #cells, #train, #hold, LEVEL_HOLD, #lvCells, #loso, drop.mob, drop.fx, missing, why and ("keep shipped: " .. why) or "ADOPT") }
+			lines[#lines + 1] = ("  %-6s %-17s %-17s %-17s %-17s %-17s"):format("", "training", "frozen holdout", "level holdout", "L60 LOSO", "holdouts pooled")
+			for _, m in ipairs({ "in3", "keep", "top1" }) do
+				local cols = {}
+				for _, part in ipairs({ "train", "hold", "lv", "loso", "pool" }) do cols[#cols + 1] = ("%s -> %s"):format(pct(A[part], m), pct(B[part], m)) end
+				lines[#lines + 1] = ("  %-6s %-17s %-17s %-17s %-17s %-17s"):format(m, table.unpack(cols))
+			end
+			local gA = 0
+			for _ in pairs(brokenA) do gA = gA + 1 end
+			local gB = 0
+			for _ in pairs(brokenB) do gB = gB + 1 end
+			lines[#lines + 1] = ("  golden (%d cases of the spec, not known): failing %d -> %d, new %d   fast vs Suggest.For top-3 mismatches %d of %d"):format(nGolden, gA, gB, #new, drift, #cells)
+			if agree then
+				local only = { [class .. "/" .. key] = true }
+				local a, b = agree.real(nil, only), agree.real(profileHook({ [class] = { [key] = fitted } }), only)
+				lines[#lines + 1] = ("  agreement (info only): refbench nDCG@3 %.1f -> %.1f, consensus #1 in our top 3 %.1f%% -> %.1f%%"):format(a.perSpec[class .. "/" .. key] or 0, b.perSpec[class .. "/" .. key] or 0, 100 * a.cons, 100 * b.cons)
+			end
+			for i, b in ipairs(sb) do
+				local moved = {}
+				for _, k in ipairs(KEYS) do
+					local x, y = b.prior[k] or 0, w[i][k] or 0
+					if math.abs(x - y) > 1e-9 then moved[#moved + 1] = ("%s %.3g->%.3g"):format(k, x, y) end
+				end
+				if #moved > 0 then lines[#lines + 1] = ("  %2d: %s"):format(b.upTo, table.concat(moved, ", ")) end
+			end
+			for _, l in ipairs(lines) do report[#report + 1] = l; say(l) end
+			say(("  %.0fs"):format(os.clock() - t0))
+			for _, c in ipairs(cells) do c.cands = nil end
+		end
+	end
+
+	local head = { ("Sim-direct fit against %s, smooth %s, lambda %s (prior, brackets with no cell), %.0f s."):format(target.name, SMOOTH, LAMBDA, os.clock() - t0),
+		"Real engine (Suggest.For, fresh character, simmed items only), shipped -> fit. in3 = sim #1 in our top 3, keep = share of the sim #1's",
+		"gain our #1 delivers, top1 = our #1 is the sim #1. Adopt: pooled holdout in3 up, keep not down, no new golden failure.", "" }
+	for _, l in ipairs(report) do head[#head + 1] = l end
+	head[#head + 1] = "\nMain stat vs secondary stats:"
+	for _, l in ipairs(log) do head[#head + 1] = "  " .. l end
+	local f = assert(io.open(OUT .. "fitsim" .. (OPT.tag or "") .. ".txt", "w"))
+	f:write(table.concat(head, "\n"), "\n")
+	f:close()
+	if OPT.dry or not next(adopted) then return end
+
+	-- Only adopted specs' lines change; every other line stays byte for byte.
+	local lines, class = {}, nil
+	for l in io.lines(REPO .. "/Data/WeightsLeveling.lua") do
+		class = l:match("^(%u+) = {$") or class
+		local sp = l:match("^\t(%w+)={")
+		local e = sp and class and adopted[class .. "/" .. sp]
+		if e then
+			local bs = {}
+			for i, b in ipairs(e.brackets) do bs[i] = ("{upTo=%d,stats=%s}"):format(b.upTo, serialize(b.stats)) end
+			l = ("\t%s={%sbrackets={%s}},"):format(sp, e.suffix and ('suffix="' .. e.suffix .. '",') or "", table.concat(bs, ","))
+		end
+		lines[#lines + 1] = l
+	end
+	local out = assert(io.open(REPO .. "/Data/WeightsLeveling.lua", "w"))
+	out:write(table.concat(lines, "\n"), "\n")
+	out:close()
+end
+
+if target.direct then
+	assert(CMD == "fit", "the sim-direct target runs fit only")
+	fitSim()
+elseif L60 then
 	assert(CMD == "fit", "--level 60 runs fit only")
 	local keep = {}
 	for _, s in ipairs(SPECS) do if target.has(s[1], s[2]) then keep[#keep + 1] = s end end

@@ -12,7 +12,7 @@ local item = {
 local SAVED = {
 	"CreateFrame", "SOUNDKIT", "PlaySound", "InCombatLockdown", "HEADSLOT", "NECKSLOT", "GRAY_FONT_COLOR", "GREEN_FONT_COLOR",
 	"HIGHLIGHT_FONT_COLOR", "RED_FONT_COLOR", "YELLOW_FONT_COLOR", "CreateDataProvider", "ScrollBoxConstants", "GameTooltip", "CharacterFrame",
-	"GetInventoryItemLink", "CharacterMicroButton",
+	"GetInventoryItemLink", "CharacterMicroButton", "time",
 }
 local saved = {}
 for _, name in ipairs(SAVED) do saved[name] = _G[name] end
@@ -93,12 +93,12 @@ g = guideOf({ t = "craft", prof = 165, skill = 95 }, { itemID = 2312, slot = 10 
 assert(kinds(g.rows) == "step line map step line step step" and g.current == 1, kinds(g.rows))
 assert(g.rows[1].step.title == "Learn Pattern: Fine Leather Gloves" and g.rows[4].step.title == "Reach Leatherworking 95" and g.rows[5].line.text == "Your skill: 60", "craft titles and lines")
 
--- Count for the Track button: 0 without the store, else the list length and the store's cap.
+-- Count for the Track button: 0 without the store, else the current spec's list length; no cap.
 local n, cap = CharTracked.Count()
-assert(n == 0 and cap == 5, "no store")
-ns.Track = { CAP = 5, List = function() return { {}, {}, {} } end }
+assert(n == 0 and cap == nil, "no store")
+ns.Track = { List = function() return { {}, {}, {}, {}, {}, {}, {} } end, Of = function() return { {}, {}, {}, {}, {}, {} } end }
 n, cap = CharTracked.Count()
-assert(n == 3 and cap == 5, "three tracked")
+assert(n == 6 and cap == nil, "six tracked for this spec, no cap")
 ns.Track = nil
 
 -- Frames that take any call, recording texts; Hide fires OnHide like a shown frame does.
@@ -165,7 +165,7 @@ ns.CharPage.ScrollList = function(_, extent, factory)
 	return box
 end
 local block = { id = 11, slot = 1, gainText = "Head +24%", label = "Quest", src = { t = "quest", id = 66 }, steps = ns.CharDetail.Steps({ t = "quest", id = 66 }, { itemID = 1, slot = 1 }, env()).steps }
-ns.Track = { CAP = 5, List = function() return { block, b } end, Blocks = function() return { block, b } end }
+ns.Track = { List = function() return { block, b } end, Of = function() return { block, b } end, Blocks = function() return { block, b } end }
 assert(next(CharTracked.PadNodes()) == nil, "not built: no pad nodes")
 local host = mock()
 CharTracked.Build(host, { open = function() end, show = function() end, update = function() end })
@@ -203,6 +203,39 @@ local step = { kind = "step", n = 2, step = { title = "Take the Titan Relic to t
 row = mock()
 gBox.init(row, step)
 assert(row.title.height == gBox.extent(nil, step) - 8 and row.title.height == 36, "a step title wraps to three lines")
+-- Per spec, on the real store: each spec shows its own list; switching the spec chip (EG_SPEC_CHANGED) refills it.
+assert(loadfile(here .. "/../Track.lua"))("GearHerald", ns)
+C_Item.GetItemCount, C_Item.IsEquippedItem, time = function() return 0 end, function() return false end, function() return 1 end
+ns.CharPage.SlotName = function(slot) return "Slot " .. slot end
+local function shownIDs()
+	local out = {}
+	for i, e in ipairs(list.list) do out[i] = e.kind == "item" and e.block.id or e.kind end
+	return table.concat(out, ",")
+end
+assert(ns.Spec.Current() == "arms")
+ns.Track.Add({ itemID = 61, slot = 1, gain = 10 })
+assert(ns.Spec.Set("fury"))
+ns.Track.Add({ itemID = 62, slot = 2, gain = 12 })
+ns.Track.Add({ itemID = 63, slot = 3, gain = 14 })
+CharTracked.Reset()
+host.scripts.OnShow(host)
+assert(shownIDs() == "62,63" and CharTracked.Count() == 2, "fury: " .. shownIDs())
+ns.Spec.Set("arms")
+host.scripts.OnShow(host)
+assert(shownIDs() == "61" and CharTracked.Count() == 1 and CharTracked.Picked().id == 61, "the chip switched to arms: " .. shownIDs())
+ns.Spec.Set("fury")
+host.scripts.OnShow(host)
+assert(shownIDs() == "62,63" and CharTracked.Picked().id == 62, "and back")
+-- Untrack in the Guide takes only the shown spec's entry.
+ns.Spec.Set("arms")
+ns.Track.Add({ itemID = 62, slot = 2, gain = 12 })
+host.scripts.OnShow(host)
+CharTracked.Select(62)
+for _, m in ipairs(made) do if m.text == "Untrack" and m.scripts.OnClick then m.scripts.OnClick(m) end end
+assert(not ns.Track.Has(62) and ns.Track.Has(62, "fury"), "untrack: arms only")
+sounds = 0
+for _, id in ipairs({ 61, 62, 63 }) do ns.Track.Remove(id) end
+ns.Spec.Set("auto")
 ns.Track = nil
 CharTracked.Reset()
 host.scripts.OnShow(host)

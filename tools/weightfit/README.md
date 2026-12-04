@@ -13,7 +13,7 @@ lua tools/weightfit/fit.lua GearHerald <FLBiS dir> compare --target tools/weight
 ```
 
 Options:
-- `--target <file>`: default `target_refbench.lua`.
+- `--target <file>`: default `target_refbench.lua`. `target_sim.lua` runs the sim-direct fit (below).
 - `--objective raw|pool`: default `raw`. `pool` ranks only the items the target's rules allow; use it with the FLBiS target.
 - `--lambda <x>`: L2 strength, default 2. On FLBiS's held-out cases, 2 beat 6 (79.1% vs 77.2%).
 - `--guard <points>`: default 3.
@@ -63,7 +63,7 @@ Timings: a full refbench fit takes about 30 minutes, about 1 per spec plus a 2-m
   - Casters and healers get nothing from melee stats or a melee weapon.
   - Warriors and rogues get nothing from spell stats, and only tanks get Defense, avoidance and block.
 - **Main stat vs secondaries.** If a secondary stat (hit, crit, haste, expertise, defense, avoidance, block, AP, mp5, hp5) ends above the main stat, it is clamped to the main stat, unless keeping it is worth 2 or more training cases. Each case is listed in `out/fit.txt`.
-- **Ranking.** Rows rank as `Suggest` ranks them: by gain over (1 + effort · K), then effort, required level and item id.
+- **Ranking.** Rows rank as `Suggest` ranks them: by gain, then effort, required level and item id. (Before 2026-12-04 the fit ranked by gain over (1 + effort · K), which `Suggest` dropped in ccb157c.)
 
 `check` compares the fast model's verdicts with the real engine (`Suggest.For` under the Leveling profile) at the bench levels. It fails if fewer than 97% agree.
 
@@ -123,7 +123,7 @@ lua tools/weightfit/fit.lua GearHerald <args> fit --level 60 [--only CLASS/spec,
 - **Cases.** One per simmed slot: the candidates and their simulated ΔDPS. Candidates the engine's database lacks (`nodb`) were not simmed. They are left out of our ranking, so they neither help nor hurt. The report counts the clear cases where one is listed above the sim #1.
 - **Procs.** A candidate is dropped from the case when it has an effect or a set and its sim gain beats sgw's stat-only gain by more than half of the sim gain. Its two deltas are listed as `proc lead`: effect-value leads for `Data/Effects.lua`. After a drop, the case's clear flag is recomputed with simval's rule.
 - **Score.** Mean nDCG@3 of our ranking of the simmed items against the sim ΔDPS, with gains max(Δ, 0). A case with a clear #1 weighs 1, any other case 0.5. `ours` is the share of clear cases with the sim #1 in our top 3.
-- **Real engine.** Each move is scored through `Score.Judge` under the Leveling profile, with the candidate as the spec's `upTo = 60` bracket. That includes caps, set marginals and effects, and rows are ranked by Suggest's rank (gain over effort). The rows come from `Suggest.For` once per case, for a fresh character. The report checks this ranking against `Suggest.For` itself at the start and at the fit; the first run had 0 mismatches.
+- **Real engine.** Each move is scored through `Score.Judge` under the Leveling profile, with the candidate as the spec's `upTo = 60` bracket. That includes caps, set marginals and effects, and rows are ranked as Suggest ranks them (by gain, then effort). The rows come from `Suggest.For` once per case, for a fresh character. The report checks this ranking against `Suggest.For` itself at the start and at the fit; the first run had 0 mismatches.
 - **Search.** It starts from Gear Herald's 60 table (`spec.max`), which is also the anchor. Step set, floors, cap, lambda 2 and the "Rules kept" are as above. The wand weight stays `Score.Resolve`'s own.
 - **No main-vs-secondary clamp.** Gear Herald's 60 table already puts Ret's hit and expertise above Strength, and with about 14 cases a 2-case rule is a seventh of the spec. Secondaries that end above the main stat are listed instead.
 - **Accept** a spec only if all of these hold:
@@ -137,6 +137,50 @@ lua tools/weightfit/fit.lua GearHerald <args> fit --level 60 [--only CLASS/spec,
 - **Lookup.** `StatWeights.Get` reads brackets at 60 too, so an `upTo = 60` bracket replaces `max` there. At 60, `Score.Resolve` still adds no leveling modifiers, and casters keep the 60 wand weight.
 
 Results are in `out/fit60.txt` and `docs/scoring-research.md`.
+
+## Sim-direct fit with holdouts (`--target target_sim.lua`)
+
+Agreement with other addons is a check, not a target: the truth order is in-game, then validated sims, then AI. This mode fits the Leveling brackets straight to the validated wowsims cells and adopts a spec only when holdouts improve.
+
+```bash
+lua tools/weightfit/fit.lua GearHerald tools/simval/out fit --target tools/weightfit/target_sim.lua [--only CLASS/spec,...] [--dry] [--tag s] [--smooth 1] [--agree <refbench args file>] [--verbose 1|2]
+```
+
+The second argument is the simval out dir, or a refbench args file whose `sim=` names it. A run of two specs takes about a second (20 s with `--agree`). The report goes to `out/fitsim<tag>.txt`.
+
+- **Cells** (`target_sim.lua`). These are the `backend = "wowsims"` cells of `out/truth.lua`: level 60, plus levels 30, 40 and 50 where `out/levelcheck.lua` passed the spec and level (run.lua only merges those).
+  - Only clear cells are used, and only robust ones when a cell carries `robust` (W7).
+  - A cell whose sim #1 has a mob-type bonus is left out. That is the cell's `mobtype`, else the engine's `mobTypeStats` read from `reference/repos/wowsims-forever` in the main checkout.
+  - A cell whose #1 has an effect or set stays in, priced by `Data/Effects.lua`. It is counted in the report. truth.lua keeps no stat-only gain per item, so `target_wowsims.lua`'s half-gain proc rule cannot apply here.
+  - Tanks, healers and specs without cells keep their shipped line.
+- **Objective.** Rank the simmed items of each cell, with the fast model on a fresh character. The cell scores (top1 + in3 + keep) / 3:
+  - top1: our #1 is the sim #1;
+  - in3: the sim #1 is in our top 3;
+  - keep: the share of the sim #1's gain our #1 delivers, from -1 to 1, as simval's report computes it.
+- **Brackets.** The brackets are 10-14 … 55-59, plus 60 when the spec ships a 60 bracket or has L60 cells. Cells go to the bracket that holds their level. Three Gauss-Seidel sweeps over the brackets:
+  - A bracket with cells is coordinate-descended on its training cells. It uses fit's step set, its floors (from the prior), its cap and its main-vs-secondary clamp (below 60 only). The L2 pull is `--smooth` toward each adjacent bracket, with no prior.
+  - A bracket with no cell is the closed-form minimum of `--lambda` (2) toward its prior plus `--smooth` (1) toward each neighbour. The prior is the shipped bracket (the refbench-consensus fit), else Gear Herald's weights in use. At 60 the prior is Gear Herald's 60 table.
+- **Rules kept** as in fit:
+  - zeros stay zero;
+  - the role rules apply;
+  - no wand weight is fitted.
+  - Sta, armor and hp5 are not searched, because solo DPS sims see no survival. They keep the prior, or a no-cell bracket's blend.
+  - Feral cat and bear may weigh weapon DPS (`dps`, from 0): `wowsims-forever` `sim/druid/forms.go` `feralWeapon` prices the paw on it.
+  - The fast model ranks with `Score.Resolve`'s survival floors on fitted brackets, as the engine does.
+- **Holdouts.**
+  - Frozen: the cells in `tools/simval/holdout.lua` are never fitted.
+  - Level: a second fit without the L40 cells, scored on the non-frozen L40 cells with its 40-44 bracket.
+  - L60 leave-one-slot-out: the 60 bracket is refitted without each training L60 cell and scored on it, with the other brackets as fitted.
+- **Measured on the real engine.** Every number comes from `Suggest.For` with the spec's Leveling entry swapped in, shipped -> fit. The columns are training, frozen holdout, level holdout, L60 LOSO and the pooled holdouts (the last three), each for in3, keep and top1.
+  - The report also counts the fast model's top-3 mismatches against `Suggest.For` on the fitted weights.
+  - With `--agree`, it adds refbench nDCG@3 and the consensus #1-in-top-3. These are for information only.
+- **Adopt gate**, per spec:
+  - pooled holdout in3 hits rise;
+  - pooled keep does not fall;
+  - no golden case of the spec newly fails (`tests/golden_spec.lua`'s rule: in our top 3, known failures excepted, no suffix pools).
+  - Adopted specs get their whole line rewritten: the fitted brackets, with the shipped suffix rule. Every other line stays byte for byte. `--dry` writes nothing.
+
+The first runs on 2026-12-04 used partial farm data. Arms (holdout keep 54.7 -> 54.4, one new golden failure) and Beast Mastery (holdout in3 11 -> 10 of 35, two new golden failures) were both kept shipped.
 
 ## Inputs
 

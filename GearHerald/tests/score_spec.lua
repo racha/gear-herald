@@ -27,7 +27,9 @@ assert(Weights.DRUID.feralcat.max.dps == nil and Weights.DRUID.feralbear.max.dps
 local arms = Weights.WARRIOR.arms
 local w60, w25, s25 = Score.Resolve(arms, 60), Score.Resolve(arms, 25), Score.Resolve(arms, 25, true)
 assert(w60.hit == 1.1 and near(w25.hit, 1.1 * 0.6) and near(w25.expertise, 0.3) and near(w25.crit, 0.8) and near(w25.dps, 6.25))
-assert(near(w25.armor, 0.03) and near(w25.sta, 0.35) and near(w25.hp5, 0.15) and near(s25.sta, 0.5) and near(s25.armor, 0.04))
+assert(near(s25.armor, 0.04) and near(s25.sta, 0.5) and near(s25.hp5, 0.15), "solo: survival floors plus SoloMods")
+-- Without Extra survival a dps role keeps its own sta (the dps sims give survival no value); armor only the tie floor.
+assert(near(w25.sta, 0.1) and near(w25.armor, W.ns.LevelMods.armorTie) and near(w25.hp5, 0.15), "no survival floors for dps without solo")
 assert(Score.Resolve(arms, 60, true) == w60, "solo only while leveling")
 local frost = Score.Resolve(Weights.MAGE.frost, 28)
 assert(near(frost.int, 0.6) and near(frost.spi, 0.35) and frost.wand == 2 and Score.Resolve(Weights.MAGE.frost, 45).wand == 0.5)
@@ -88,7 +90,7 @@ st = build("HUNTER", "bm", 60, { totals = { hit = 80 }, equipped = { [16] = offS
 assert(Score.Value({ slot = 11, cls = 4, sub = 0, stats = { hit = 10 } }, st, 11) == 0, "BM at the cap: hit worth 0")
 st = build("WARRIOR", "prot", 60, { totals = { expertise = 60, def = 130 } })
 assert(near(Score.Value({ slot = 2, cls = 4, sub = 0, stats = { expertise = 20 } }, st, 2), (5 + 15 * 0.4) * 1.5))
-assert(near(Score.Value({ slot = 2, cls = 4, sub = 0, stats = { def = 20 } }, st, 2), 10 * 0.3), "defense to 440")
+assert(near(Score.Value({ slot = 2, cls = 4, sub = 0, stats = { def = 20 } }, st, 2), 10 * 0.6), "defense to 440")
 assert(build("WARRIOR", "arms", 60).caps.def == nil, "defense capped for tanks only")
 
 -- Live reading: the player's rating from the client at the flat table rate, talent hit added; secret or missing → 0.
@@ -140,18 +142,30 @@ assert(near(Score.Pct(10, 0, 30), 10 / (Score.FLOOR * 30) * 100) and near(Score.
 st = build("ROGUE", "assa", 60)
 assert(near(Score.Value({ slot = 13, cls = 2, sub = 15, stats = {}, dps = 10 }, st, 16), 10 * 1.1 * 4.4))
 st = build("WARRIOR", "arms", 60)
-assert(near(Score.Value({ slot = 17, cls = 2, sub = 8, stats = {}, dps = 10, spd = 3.5 }, st, 16), 50 * 1.02))
+-- Slow specs: the main hand gains or loses 12% a second from 3.5 s (2H) or 2.4 s (1H); the off hand and fast specs keep theirs.
+assert(near(Score.Value({ slot = 17, cls = 2, sub = 8, stats = {}, dps = 10, spd = 4 }, st, 16), 50 * 1.06), "slow 2H")
+assert(near(Score.Value({ slot = 17, cls = 2, sub = 8, stats = {}, dps = 10, spd = 2.5 }, st, 16), 50 * 0.88), "fast 2H loses")
+local fury60 = build("WARRIOR", "fury", 60)
+local dirk = { slot = 13, cls = 2, sub = 15, stats = {}, dps = 10, spd = 1.6 }
+assert(near(Score.Value(dirk, fury60, 16), 50 * (1 - 0.12 * 0.8)) and near(Score.Value(dirk, fury60, 17), 25), "fury: fast main hand loses, off hand as is")
+assert(near(Score.Value(dirk, build("ROGUE", "combat", 60), 16), 10 * 3.5), "fast specs: no speed factor")
 
--- Armor type (E1): steps below the heaviest type worn now, by role; cloaks, jewellery and mages untouched.
-local function af(sub, class, level, role) return Score.ArmorFactor({ cls = 4, sub = sub, slot = 5 }, class, level, role) end
-assert(af(4, "WARRIOR", 40, "melee") == 1 and af(3, "WARRIOR", 45, "melee") == 0.9 and af(3, "WARRIOR", 30, "melee") == 1, "plate at 40 makes mail 0.9")
-assert(af(1, "PALADIN", 25, "melee") == 0.78 and af(2, "PALADIN", 25, "tank") == 0.8 and af(1, "PALADIN", 45, "melee") == 0.62)
+-- Armor type (E1): steps below the heaviest type worn now, by role; cloaks, jewellery and mages untouched. Melee pays
+-- them only in solo mode (the dps sims: arms, fury, ret took leather and cloth).
+local function af(sub, class, level, role, solo) return Score.ArmorFactor({ cls = 4, sub = sub, slot = 5 }, class, level, role, solo) end
+assert(af(4, "WARRIOR", 40, "melee", true) == 1 and af(3, "WARRIOR", 45, "melee", true) == 0.9 and af(3, "WARRIOR", 30, "melee", true) == 1, "plate at 40 makes mail 0.9")
+assert(af(1, "PALADIN", 25, "melee", true) == 0.78 and af(2, "PALADIN", 25, "tank") == 0.8 and af(1, "PALADIN", 45, "melee", true) == 0.62)
+assert(af(3, "WARRIOR", 45, "melee") == 1 and af(1, "PALADIN", 45, "melee") == 1 and af(1, "PALADIN", 25, "tank") == 0.6, "melee: no armor step without solo")
 assert(af(1, "HUNTER", 30, "ranged") == 0.95 and af(1, "HUNTER", 45, "ranged") == 0.85 and af(1, "MAGE", 30, "caster") == 1)
 assert(af(2, "SHAMAN", 45, "healer") == 0.97 and af(0, "WARRIOR", 30, "melee") == 1 and af(6, "WARRIOR", 30, "tank") == 1)
 assert(Score.ArmorFactor({ cls = 4, sub = 1, slot = 16 }, "WARRIOR", 50, "melee") == 1, "cloaks")
-local ret = build("PALADIN", "ret", 25)
+local ret = build("PALADIN", "ret", 25, { solo = true })
 local mailChest, clothChest = { slot = 5, cls = 4, sub = 3, stats = { str = 10 } }, { slot = 5, cls = 4, sub = 1, stats = { str = 10 } }
-assert(near(Score.Value(clothChest, ret, 5), 0.78 * Score.Value(mailChest, ret, 5)), "Ret 25: cloth at .78 of mail")
+assert(near(Score.Value(clothChest, ret, 5), 0.78 * Score.Value(mailChest, ret, 5)), "Ret 25 solo: cloth at .78 of mail")
+local arms50 = build("WARRIOR", "arms", 50)
+local plateWaist, leatherWaist = { slot = 6, cls = 4, sub = 4, stats = { str = 10 } }, { slot = 6, cls = 4, sub = 2, stats = { str = 10 } }
+assert(near(Score.Value(leatherWaist, arms50, 6), Score.Value(plateWaist, arms50, 6)), "Arms 50: leather as plate without solo")
+assert(near(Score.Why(leatherWaist, arms50, 6).factor, 1), "Why: the factor Value used")
 local protPal = build("PALADIN", "prot", 25)
 assert(near(Score.Value({ slot = 8, cls = 4, sub = 2, stats = { sta = 10 } }, protPal, 8), 0.8 * Score.Value({ slot = 8, cls = 4, sub = 3, stats = { sta = 10 } }, protPal, 8)))
 local mage25 = build("MAGE", "frost", 25)
@@ -165,9 +179,16 @@ local hunter20 = build("HUNTER", "bm", 20)
 local polearm, staff = { slot = 17, cls = 2, sub = 6, stats = { agi = 8 }, dps = 9 }, { slot = 17, cls = 2, sub = 10, stats = { int = 10 }, dps = 12 }
 assert(Score.Value(polearm, hunter20, 16) > Score.Value(staff, hunter20, 16), "hunter 20: agi polearm over higher-DPS Int staff")
 assert(Score.CanUse(polearm, "DRUID", 20), "Forever druids can use polearms")
+assert(Score.CanUse({ slot = 13, cls = 2, sub = 0 }, "ROGUE", 20) and not Score.CanUse({ slot = 17, cls = 2, sub = 1 }, "ROGUE", 20), "Forever rogues: one-hand axes, not two-hand")
 assert(near(hunter20.w.rdps, 5.5 * 1.25) and near(Score.Value({ slot = 15, cls = 2, sub = 2, stats = {}, dps = 10 }, hunter20, 18), 68.75), "rdps in use")
-assert(near(mage25.w.sta, 0.35) and Score.Resolve(Weights.WARRIOR.prot, 25).sta == 1 and near(Score.Resolve(Weights.WARRIOR.prot, 25).hp5, 0.3))
+assert(near(build("MAGE", "frost", 25, { solo = true }).w.sta, 0.5) and Score.Resolve(Weights.WARRIOR.prot, 25).sta == 1 and near(Score.Resolve(Weights.WARRIOR.prot, 25).hp5, 0.3))
 assert(near(Score.Resolve(Weights.WARRIOR.prot, 25).armor, 0.06) and Score.Value({ slot = 11, cls = 4, sub = 0, stats = { hp5 = 4 } }, mage25, 11) > 0, "hp5 ring counts")
+-- Healers floor armor at half: a +15 healing shield (6694) over a plain armor one (4129) at 32, fitted profile.
+local plainShield, healShield = { slot = 14, cls = 4, sub = 6, stats = { armor = 1380, sta = 9, str = 2 } }, { slot = 14, cls = 4, sub = 6, stats = { armor = 757, heal = 15, spdmg = 5, sta = 7 } }
+for _, class in ipairs({ "PALADIN", "SHAMAN" }) do
+	local hst = build(class, class == "PALADIN" and "holy" or "resto", 32, { weights = { profile = "leveling" } })
+	assert(Score.Value(healShield, hst, 17) > Score.Value(plainShield, hst, 17), class .. " healer 32: healing shield over armor")
+end
 
 -- Armor tier: mail/plate from 40.
 local plate, mail = { cls = 4, sub = 4, rl = 40 }, { cls = 4, sub = 3, rl = 20 }
@@ -197,6 +218,30 @@ assert(not Score.Fits(17, 16, prot) and Score.Fits(17, 16, arms) and not Score.F
 assert(Score.Fits(14, 17, prot) and not Score.Fits(13, 17, prot) and not Score.Fits(23, 17, prot) and Score.Fits(13, 16, prot))
 assert(Score.Fits(13, 17, fury) and not Score.Fits(14, 17, fury) and Score.Fits(23, 17, mage) and not Score.Fits(14, 17, mage))
 assert(Score.Fits(14, 17, enh) and Score.Fits(23, 17, Weights.PALADIN.holy) and Score.Fits(14, 17, Weights.PALADIN.holy))
+
+-- Thrown: every hunter shot needs a bow, gun or crossbow, so a hunter never takes one; warriors and rogues still do.
+local thrown = { slot = 25, cls = 2, sub = 16, stats = { agi = 3 }, dps = 12, spd = 2 }
+assert(not Score.Fits(25, 18, Weights.HUNTER.bm) and Score.Fits(25, 18, arms) and Score.Fits(25, 18, Weights.ROGUE.combat))
+assert(Score.CanUse(thrown, "HUNTER", 30) and Score.Judge(thrown, build("HUNTER", "bm", 30)).reason == "spec", "hunter: canUse, reason spec")
+assert(Score.Judge(thrown, build("WARRIOR", "arms", 30)).slot == 18 and Score.Judge(thrown, build("ROGUE", "combat", 30)).slot == 18)
+-- A worn thrown weapon shoots nothing for a hunter: a bow's gain over it is the bow's whole value.
+local hunterThrown = build("HUNTER", "bm", 30, { equipped = { [18] = thrown } })
+local bow = { slot = 15, cls = 2, sub = 2, stats = {}, dps = 10, spd = 2.8 }
+assert(near(hunterThrown.wornValue[18], 3 * hunterThrown.w.agi * Score.ArmorFactor(thrown, "HUNTER", 30, "ranged")), "thrown: its agility only")
+assert(near(delta(hunterThrown, bow, 18), Score.Value(bow, hunterThrown, 18) - hunterThrown.wornValue[18]))
+
+-- Hunter melee: DPS weight at most 0.05, melee procs at a tenth. A statless 1-PPM Rend 2H loses to an agility polearm (BM 30).
+local hunter30 = build("HUNTER", "bm", 30)
+local rendAxe = { itemID = 990001, slot = 17, cls = 2, sub = 1, stats = {}, dps = 14, spd = 3.3 }
+local agiPole = { itemID = 990002, slot = 17, cls = 2, sub = 6, stats = { agi = 8 }, dps = 12, spd = 3.3 }
+W.ns.Effects, W.ns.FxLeft = { [990001] = { { k = "dmg", v = 77, ppm = 1, c = 0.5, n = "Rend" } } }, {}
+assert(near(Score.Value(rendAxe, hunter30, 16) - Score.Fx(rendAxe, hunter30, 16), 14 * math.min(hunter30.w.dps or 0, 0.05)), "melee dps weight ≤ 0.05")
+local rendBM = Score.Fx(rendAxe, hunter30, 16)
+assert(rendBM > 0 and near(rendBM, select(2, Score.Fx(rendAxe, hunter30, 16))[1].amount * W.ns.Fx.AP_PER_DPS * (hunter30.w.rap or hunter30.w.ap) * 0.75))
+assert(near(select(2, Score.Fx(rendAxe, hunter30, 16))[1].amount, 77 * 0.1 / 60), "a tenth of the rate")
+assert(Score.Value(agiPole, hunter30, 16) > Score.Value(rendAxe, hunter30, 16), "agility polearm over the Rend axe")
+assert(near(select(2, Score.Fx(rendAxe, build("WARRIOR", "arms", 30), 16))[1].amount, 77 / 60), "warriors: full rate")
+W.ns.Effects, W.ns.FxLeft = nil, nil
 
 -- Judge: reasons, the level an item becomes usable, notes.
 st = build("HUNTER", "mm", 30, { equipped = { [5] = { slot = 5, cls = 4, sub = 2, stats = { agi = 70 } } } })
@@ -245,7 +290,7 @@ local function rowOf(why, key)
 	for _, r in ipairs(why.rows) do if r.key == key then return r end end
 end
 local chest20 = { slot = 5, cls = 4, sub = 3, stats = { str = 4, sta = 6 } }
-st = build("PALADIN", "ret", 25, { equipped = { [5] = chest20 } })
+st = build("PALADIN", "ret", 25, { solo = true, equipped = { [5] = chest20 } })
 local leather = { slot = 5, cls = 4, sub = 2, stats = { str = 10, sta = 6, int = 3 } }
 local why = Score.Why(leather, st, 5)
 assert(near(sum(why), Score.Value(leather, st, 5) - Score.Base(5, 5, st)) and why.over[1] == chest20 and #why.over == 1 and why.factor == 0.9)
@@ -266,7 +311,7 @@ assert(Score.Why({ slot = 5, cls = 4, sub = 2, fx = true, rs = true, stats = { a
 -- Judge: empty on an empty slot; a not-yet-wearable item still has gain and slot.
 st = build("HUNTER", "mm", 30, { equipped = { [5] = { slot = 5, cls = 4, sub = 2, stats = { agi = 10 } } } })
 assert(Score.Judge({ slot = 1, cls = 4, sub = 2, stats = { agi = 5 } }, st).empty == true and not Score.Judge({ slot = 5, cls = 4, sub = 2, stats = { agi = 50 } }, st).empty)
-local tiny = Score.Judge({ slot = 2, cls = 4, sub = 0, stats = { sta = 1 } }, st)
+local tiny = Score.Judge({ slot = 2, cls = 4, sub = 0, stats = { armor = 10 } }, st)
 assert(tiny.empty and tiny.gain < Score.THRESHOLD and tiny.upgrade, "any gain on an empty slot is an upgrade")
 assert(not Score.Judge({ slot = 5, cls = 4, sub = 2, stats = { agi = 10, sta = 1 } }, st).upgrade, "a worn slot still needs the threshold")
 v = Score.Judge({ slot = 5, cls = 4, sub = 2, rl = 33, stats = { agi = 50 } }, st)
@@ -301,7 +346,7 @@ W.ns.WeightProfiles.leveling = { WARRIOR = { arms = { max = Weights.WARRIOR.arms
 local function arms(level, weights) return Score.Build({ class = "WARRIOR", spec = "arms", level = level, weights = weights, equipped = {}, totals = {}, skills = {} }) end
 local lev, eg = arms(30, { profile = "leveling" }), arms(30, { profile = "easygear" })
 assert(lev.profile == "leveling" and eg.profile == "easygear" and lev.w ~= eg.w)
-assert(lev.w.str == 2 and lev.w.agi == 0 and lev.w.sta == W.ns.LevelMods.sta, "bracket stats with the leveling floors")
+assert(lev.w.str == 2 and lev.w.agi == 0 and lev.w.sta == nil and lev.w.armor == W.ns.LevelMods.armorTie, "bracket stats, no dps survival floors")
 assert(arms(45, { profile = "leveling" }).w.str == arms(45, { profile = "easygear" }).w.str, "past the brackets: max")
 assert(arms(30).w == lev.w and SW.For(nil, "arms") == "leveling", "default leveling")
 local store = { profile = "custom", base = "leveling", mult = { arms = { str = 1.5 } } }
@@ -316,9 +361,9 @@ local fitted = W.ns.WeightProfiles.leveling
 W.ns.WeightProfiles.leveling = { WARRIOR = { arms = { max = Weights.WARRIOR.arms.max, fitted = true, brackets = { { upTo = 39, stats = { str = 2, agi = 0 } } } } } }
 local fw = arms(30, { profile = "leveling" }).w
 local mods = W.ns.LevelMods
-assert(fw.str == 2 and fw.agi == 0 and fw.hit == nil and fw.sta == mods.sta and fw.armor == mods.armor and fw.hp5 == mods.hp5, "fitted: only the survival floors")
+assert(fw.str == 2 and fw.agi == 0 and fw.hit == nil and fw.sta == nil and fw.armor == mods.armorTie and fw.hp5 == nil, "fitted: dps survival floors only in solo")
 local solo = Score.Build({ class = "WARRIOR", spec = "arms", level = 30, solo = true, weights = { profile = "leveling" }, equipped = {}, totals = {}, skills = {} })
-assert(near(solo.w.sta, mods.sta + W.ns.SoloMods.sta), "fitted: solo adds")
+assert(near(solo.w.sta, mods.sta + W.ns.SoloMods.sta) and near(solo.w.armor, mods.armor + W.ns.SoloMods.armor) and solo.w.hp5 == mods.hp5, "fitted: solo floors and adds")
 assert(arms(45, { profile = "leveling" }).w.str == arms(45, { profile = "easygear" }).w.str, "fitted: past the brackets, max with the floors")
 
 -- A profile spec with suffix = "best": an unrolled random-suffix row (rsMean) scores its base stats plus the pool's best
@@ -360,7 +405,7 @@ local function fresh(class, key, level, equipped) return RS.Build({ class = clas
 -- Fitted brackets keep the survival floors: shadow 14 has no armor, prot 20-24 none either.
 local priest = fresh("PRIEST", "shadow", 3)
 v = RS.Judge({ slot = 5, cls = 4, sub = 1, stats = { armor = 12 } }, priest)
-assert(priest.w.armor >= mods.armor and v.gain > 0 and v.upgrade, "shadow 3: a white chest fills the empty chest")
+assert(priest.w.armor >= mods.armorTie and v.gain > 0 and v.upgrade, "shadow 3: a white chest fills the empty chest")
 for _, level in ipairs({ 19, 22, 27 }) do
 	local prot = fresh("WARRIOR", "prot", level)
 	local armored, bare = RS.Value({ slot = 14, cls = 4, sub = 6, stats = { armor = 500, sta = 5 } }, prot, 17), RS.Value({ slot = 14, cls = 4, sub = 6, stats = { sta = 6 } }, prot, 17)

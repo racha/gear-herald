@@ -11,12 +11,14 @@
 --   ns.Ago(seconds)          "5 min ago" (at least 1), "3 h ago" under two days, else "4 days ago".
 --   ns.Char()                this character's store { spec = "auto"|specKey, alerted = { [slotID] = level },
 --                            collapsed = { [slotID 1..18] = true } (character page slot groups),
---                            tracked = { { id, slot, src = "t:id", added = time, gain? } } (the "Get Item" list: Track.lua,
---                            at most 5, oldest first), ignored = { [itemID] = true } (hidden from suggestions),
+--                            tracked = { { id, slot, src = "t:id", added = time, gain?, spec } } (the "Get Item" list: Track.lua,
+--                            oldest first; each spec keeps its own), ignored = { [itemID] = true } (hidden from suggestions),
 --                            bank = { item link strings } (what the character bank held when it was last open: Suggest.lua,
---                            at most 200), weights = { profile = "leveling"|"custom", base = "leveling" (what
---                            custom builds on; a saved "easygear" reads as "leveling"), mult = { [specKey] = { [stat] = 0..3 } } } (Weights.lua ns.StatWeights) }.
---   ns.DEFAULT_WEIGHTS       the profile a new character gets ("leveling").
+--                            at most 200), weights = { use = { [specKey] = "default" | a db.profiles name } } (Weights.lua
+--                            ns.StatWeights; a spec without an entry uses Default) }.
+--   ns.DEFAULT_WEIGHTS       the base table Default scores with ("leveling").
+--   ns.ProfileName(name, reserve?)  name trimmed and cut to 32 characters (less reserve, for a suffix), nil when empty; a
+--                            valid db.profiles key is its own result.
 --   ns.DEFAULT_PREFS         the prefs a fresh install gets; the repair pass puts back any missing or damaged one.
 --   ns.SOURCES               the source kinds a preference exists for.
 --   EG_PREFS_CHANGED         fired by whoever writes ns.db.prefs; the engine's caches clear on it.
@@ -27,13 +29,16 @@
 --
 -- db = { version, debug = bool, debugLog = { lines }, prefs = { src = { [kind] = "prefer"|"normal"|"avoid"|"never" },
 --   maxEffort = 1..5, onlyZone, alertZone, solo, tooltip = bool, behind = 1..59, perSlot = 1..10, ahead = 0..5,
---   ahAuto = bool (AH.lua scans when the Auction House opens), arrows = bool, rollAdvice = bool (Need/Greed line on loot rolls) },
+--   ahAuto = bool (AH.lua scans when the Auction House opens), arrows = bool, rollAdvice = bool (Need/Greed line on loot rolls),
+--   slotBehind = bool (levels-behind marks on the Character window slots), arrowCorner = "TOPLEFT"|"TOPRIGHT"|"BOTTOMLEFT",
+--   arrowSize = "normal"|"small" (UI/Arrows.lua) },
+--   profiles = { [name] = { stats = { [stat] = 0..20 } } } (account-wide custom stat weights, Weights.lua),
 --   chars = { ["Name-Realm"] = ... },
 --   ah = AH.lua's own table, lastTest = Debug.lua's last command output, news = WhatsNew.lua's { seen, never },
 --   guide = UI/Guide.lua's { done } }. Other keys are dropped by the repair pass.
 local addonName, ns = ...
 
-local VERSION, DEBUG_CAP = 2, 500
+local VERSION, DEBUG_CAP = 4, 500
 local PREFIX = "|cff33ff99Gear Herald:|r "
 
 ns.commands = {}
@@ -139,26 +144,46 @@ ns.On("PLAYER_REGEN_DISABLED", function() ns.Fire("EG_COMBAT_START") end)
 
 local SOURCES = { "quest", "vendor", "ah", "bank", "world", "rare", "dungeon", "raid", "craft", "rep", "pvp", "event", "unknown" }
 local PREF = { prefer = true, normal = true, avoid = true, never = true }
-local TOP = { version = true, debug = true, debugLog = true, prefs = true, chars = true, ah = true, lastTest = true, news = true, guide = true }
+local TOP = { version = true, debug = true, debugLog = true, prefs = true, profiles = true, chars = true, ah = true, lastTest = true, news = true, guide = true }
 local CHAR_KEYS = { spec = true, alerted = true, collapsed = true, tracked = true, ignored = true, bank = true, weights = true }
-local TRACKED_KEYS, TRACKED_CAP = { id = true, slot = true, src = true, added = true, gain = true }, 5
+local TRACKED_KEYS = { id = true, slot = true, src = true, added = true, gain = true, spec = true }
 local BANK_CAP = 200
 ns.SOURCES = SOURCES
 -- Leveling won the gate on 2026-11-25: refbench fitness 79.3 -> 87.3, every source up, AI top-1 68.8 -> 70.6 (cached rulings).
 ns.DEFAULT_WEIGHTS = "leveling"
-local PROFILES, BASES, MULT_MAX = { leveling = true, custom = true }, { leveling = true }, 3
+local NAME_MAX, WEIGHT_MAX = 32, 20
+
+function ns.ProfileName(name, reserve)
+	if type(name) ~= "string" then return nil end
+
+	name = name:match("^%s*(.-)%s*$")
+	local n = 0
+	for at in name:gmatch("()[^\128-\191]") do
+		n = n + 1
+		if n > NAME_MAX - (reserve or 0) then
+			name = name:sub(1, at - 1):match("^(.-)%s*$")
+			break
+		end
+	end
+	return name ~= "" and name or nil
+end
 
 -- Reputation vendors count as a plain vendor once the standing is earned (Effort.Kind); until then they are hard.
 -- Seasonal and event sources stay hidden until the player allows them (user decision 2026-11-20).
 local DEFAULT_SRC = { rep = "avoid", pvp = "never", event = "never", unknown = "avoid" }
 for _, kind in ipairs(SOURCES) do DEFAULT_SRC[kind] = DEFAULT_SRC[kind] or "normal" end
-ns.DEFAULT_PREFS = { perSlot = 3, ahead = 0, tooltip = true, maxEffort = 5, behind = 8, onlyZone = false, alertZone = true, solo = true, ahAuto = false, arrows = true, rollAdvice = true, src = DEFAULT_SRC }
+ns.DEFAULT_PREFS = { perSlot = 3, ahead = 0, tooltip = true, maxEffort = 5, behind = 8, onlyZone = false, alertZone = true, solo = false, ahAuto = false, arrows = true, rollAdvice = true, slotBehind = false, arrowCorner = "BOTTOMLEFT", arrowSize = "normal", src = DEFAULT_SRC }
+-- No bottom right: the stack count sits there.
+local ARROW_CORNERS, ARROW_SIZES = { TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true }, { normal = true, small = true }
 local PREF_KEYS = { src = true }
 for key in pairs(ns.DEFAULT_PREFS) do PREF_KEYS[key] = true end
 
 -- Migrations keyed by the version they upgrade to; each runs once, on a repaired db. Version 2 changed collapsed from
--- section names to slot ids; loadDB empties it before the repair pass so the old keys are no repair.
-local MIGRATIONS = { [2] = function() end }
+-- section names to slot ids; loadDB empties it before the repair pass so the old keys are no repair. Version 3 (1.1.0)
+-- made stat weights account-wide profiles: a character's 1.0.x custom multipliers become profiles on its own login
+-- (StatWeights.Adopt in Weights.lua), the only time its class and level are known, so the repair pass keeps them until then.
+-- Version 4 (1.1.0) made solo (Extra survival) off by default; the old default true is turned off once, a later choice stays.
+local MIGRATIONS = { [2] = function() end, [3] = function() end, [4] = function(db) db.prefs.solo = false end }
 
 local function int(v, lo, hi) return type(v) == "number" and v % 1 == 0 and v >= lo and v <= hi end
 
@@ -187,12 +212,19 @@ end
 
 local function isBool(v) return type(v) == "boolean" end
 
-local function trackedOk(e, seen)
-	if type(e) ~= "table" or seen[e.id] or not (int(e.id, 1, math.huge) and int(e.slot, 1, 18)) then return false end
-	return (e.src == nil or type(e.src) == "string") and type(e.added) == "number" and (e.gain == nil or type(e.gain) == "number")
+local function trackedOk(e)
+	if type(e) ~= "table" or not (int(e.id, 1, math.huge) and int(e.slot, 1, 18)) then return false end
+	return (e.src == nil or type(e.src) == "string") and type(e.added) == "number" and (e.gain == nil or type(e.gain) == "number") and (e.spec == nil or type(e.spec) == "string")
 end
 
-local function repairChar(char, path, fix)
+local function charKey()
+	local name, realm = UnitName("player"), GetNormalizedRealmName and GetNormalizedRealmName()
+	if not name or not realm or ns.Secret(name) or ns.Secret(realm) then return nil end
+	return name .. "-" .. realm
+end
+
+-- current: the logged-in character, whose class is known.
+local function repairChar(char, path, fix, profiles, current)
 	dropUnknown(char, CHAR_KEYS, path, fix)
 	default(char, "spec", function(v) return type(v) == "string" end, "auto", path, fix)
 	local alerted = tableAt(char, "alerted", path, fix)
@@ -210,11 +242,16 @@ local function repairChar(char, path, fix)
 		end
 	end
 
-	-- Rebuilt in place: the list is an array, oldest first, and Track.lua holds the same table.
+	-- Rebuilt in place: the list is an array, oldest first, and Track.lua holds the same table. An entry from before 1.1.0
+	-- has no spec: it gets the saved spec, else the class default, silently (another character's waits for its own login).
 	local tracked, keep, seen = tableAt(char, "tracked", path, fix), {}, {}
+	local spec = char.spec ~= "auto" and char.spec or current and ns.Spec and ns.Spec.Auto(select(2, UnitClass("player"))) or nil
 	for i, e in ipairs(tracked) do
-		if trackedOk(e, seen) and #keep < TRACKED_CAP then
-			seen[e.id] = true
+		local ok = trackedOk(e)
+		if ok then e.spec = e.spec or spec end
+		local key = ok and e.id .. ":" .. tostring(e.spec)
+		if key and not seen[key] then
+			seen[key] = true
 			dropUnknown(e, TRACKED_KEYS, path .. "tracked." .. i .. ".", fix)
 			keep[#keep + 1] = e
 		else
@@ -246,25 +283,15 @@ local function repairChar(char, path, fix)
 	end
 
 	local weights, wpath = tableAt(char, "weights", path, fix), path .. "weights."
-	dropUnknown(weights, { profile = true, base = true, mult = true }, wpath, fix)
-	-- Gear Herald's own table stopped being a player choice on 2026-11-26: it reads as Default, without a repair line.
-	if weights.profile == "easygear" then weights.profile = ns.DEFAULT_WEIGHTS end
-	if weights.base == "easygear" then weights.base = ns.DEFAULT_WEIGHTS end
-	default(weights, "profile", function(v) return PROFILES[v] end, ns.DEFAULT_WEIGHTS, wpath, fix)
-	default(weights, "base", function(v) return BASES[v] end, BASES[weights.profile] and weights.profile or ns.DEFAULT_WEIGHTS, wpath, fix)
-	local mult = tableAt(weights, "mult", wpath, fix)
-	for specKey, stats in pairs(mult) do
-		if type(specKey) ~= "string" or type(stats) ~= "table" then
-			mult[specKey] = nil
-			fix(wpath .. "mult." .. tostring(specKey))
-		else
-			for stat, x in pairs(stats) do
-				local clamped = type(x) == "number" and x == x and math.max(0, math.min(MULT_MAX, x)) or nil
-				if type(stat) ~= "string" or clamped ~= x then
-					stats[stat] = type(stat) == "string" and clamped or nil
-					fix(wpath .. "mult." .. specKey .. "." .. tostring(stat))
-				end
-			end
+	-- 1.0.x fields, retired silently: base at once, a custom store's multipliers once StatWeights.Adopt has taken them.
+	weights.base = nil
+	if weights.profile ~= "custom" or type(weights.mult) ~= "table" or not next(weights.mult) then weights.profile, weights.mult = nil, nil end
+	dropUnknown(weights, { use = true, profile = true, mult = true }, wpath, fix)
+	local use = tableAt(weights, "use", wpath, fix)
+	for specKey, name in pairs(use) do
+		if type(specKey) ~= "string" or not (name == "default" or type(name) == "string" and profiles[name]) then
+			use[specKey] = nil
+			fix(wpath .. "use." .. tostring(specKey))
 		end
 	end
 end
@@ -310,15 +337,35 @@ local function repair(db, fix)
 	default(prefs, "behind", function(v) return int(v, 1, 59) end, D.behind, "prefs.", fix)
 	default(prefs, "perSlot", function(v) return int(v, 1, 10) end, D.perSlot, "prefs.", fix)
 	default(prefs, "ahead", function(v) return int(v, 0, 5) end, D.ahead, "prefs.", fix)
-	for _, key in ipairs({ "onlyZone", "alertZone", "solo", "tooltip", "ahAuto", "arrows", "rollAdvice" }) do default(prefs, key, isBool, D[key], "prefs.", fix) end
+	default(prefs, "arrowCorner", function(v) return ARROW_CORNERS[v] end, D.arrowCorner, "prefs.", fix)
+	default(prefs, "arrowSize", function(v) return ARROW_SIZES[v] end, D.arrowSize, "prefs.", fix)
+	for _, key in ipairs({ "onlyZone", "alertZone", "solo", "tooltip", "ahAuto", "arrows", "rollAdvice", "slotBehind" }) do default(prefs, key, isBool, D[key], "prefs.", fix) end
 
-	local chars = tableAt(db, "chars", "", fix)
+	local profiles = tableAt(db, "profiles", "", fix)
+	for name, p in pairs(profiles) do
+		if ns.ProfileName(name) ~= name or type(p) ~= "table" or type(p.stats) ~= "table" then
+			profiles[name] = nil
+			fix("profiles." .. tostring(name))
+		else
+			local ppath = "profiles." .. name .. "."
+			dropUnknown(p, { stats = true }, ppath, fix)
+			for stat, x in pairs(p.stats) do
+				local clamped = type(x) == "number" and x == x and math.max(0, math.min(WEIGHT_MAX, x)) or nil
+				if type(stat) ~= "string" or clamped ~= x then
+					p.stats[stat] = type(stat) == "string" and clamped or nil
+					fix(ppath .. "stats." .. tostring(stat))
+				end
+			end
+		end
+	end
+
+	local chars, me = tableAt(db, "chars", "", fix), charKey()
 	for key, char in pairs(chars) do
 		if type(key) ~= "string" or type(char) ~= "table" then
 			chars[key] = nil
 			fix("chars." .. tostring(key))
 		else
-			repairChar(char, "chars." .. key .. ".", fix)
+			repairChar(char, "chars." .. key .. ".", fix, profiles, key == me)
 		end
 	end
 end
@@ -365,11 +412,10 @@ ns.On("PLAYER_LOGOUT", function()
 end)
 
 function ns.Char()
-	local name, realm = UnitName("player"), GetNormalizedRealmName and GetNormalizedRealmName()
-	if not name or not realm or ns.Secret(name) or ns.Secret(realm) then return nil end
+	local key, chars = charKey(), ns.db.chars
+	if not key then return nil end
 
-	local key, chars = name .. "-" .. realm, ns.db.chars
-	if not chars[key] then chars[key] = { spec = "auto", alerted = {}, collapsed = {}, tracked = {}, ignored = {}, bank = {}, weights = { profile = ns.DEFAULT_WEIGHTS, base = ns.DEFAULT_WEIGHTS, mult = {} } } end
+	if not chars[key] then chars[key] = { spec = "auto", alerted = {}, collapsed = {}, tracked = {}, ignored = {}, bank = {}, weights = { use = {} } } end
 	return chars[key]
 end
 
@@ -398,7 +444,7 @@ local function safe(fn, ...)
 end
 
 -- Addons whose bags, tooltips, auctions or waypoints overlap ours: the first suspects in a bug report.
-local OTHER_ADDONS = { "Baganator", "Bagnon", "BetterBags", "ElvUI", "EllesmereUI", "Auctionator", "TradeSkillMaster", "Questie", "TomTom" }
+local OTHER_ADDONS = { "Baganator", "Bagnon", "BetterBags", "ElvUI", "EllesmereUI", "Auctionator", "TradeSkillMaster", "Questie", "TomTom", "AdiBags", "Pawn", "TipTac", "CanIMogIt" }
 
 function ns.commands.selftest()
 	local version, build, _, interface = GetBuildInfo()

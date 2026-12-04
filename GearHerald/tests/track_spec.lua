@@ -1,4 +1,4 @@
--- Tracker store: add / remove / cap, source keys, source choice, blocks and the done check (in bags or worn).
+-- Tracker store: add / remove (no cap, per spec), source keys, source choice, blocks and the done check (in bags or worn).
 -- lua tests/track_spec.lua
 local here = (arg and arg[0] or ""):match("^(.*)[/\\]") or "."
 local bags, worn, combat = {}, {}, false
@@ -27,22 +27,21 @@ ns.On("EG_TRACK_CHANGED", function() changed = changed + 1 end)
 ns.On("EG_GEAR_OBTAINED", function(id, entry) obtained[#obtained + 1] = { id = id, entry = entry } end)
 local function row(id, slot, gain) return { itemID = id, slot = slot or 1, src = { t = "quest", id = 166 }, gain = gain or 24.4 } end
 
--- Add: one entry, stored on the character, one message; again is refused; the cap is 5.
-assert(Track.CAP == 5 and not Track.Full() and not Track.Has(1))
+-- Add: one entry, stored on the character with the current spec, one message; again is refused; no cap.
+assert(Track.CAP == nil and Track.Full == nil and not Track.Has(1))
 assert(Track.Add(row(1)) == true and changed == 1 and Track.Has(1))
 local first = Track.List()[1]
-assert(first.id == 1 and first.slot == 1 and first.src == "quest:166" and first.added == 1000 and first.gain == 24)
+assert(first.id == 1 and first.slot == 1 and first.src == "quest:166" and first.added == 1000 and first.gain == 24 and first.spec == "arms")
 assert(Track.List() == ns.Char().tracked, "saved with the character")
 local ok, why = Track.Add(row(1))
 assert(ok == false and why == "tracked" and changed == 1, "no second entry, no message")
-for id = 2, 5 do assert(Track.Add(row(id)) == true) end
-assert(Track.Full() and changed == 5)
-ok, why = Track.Add(row(6))
-assert(ok == false and why == "full" and #Track.List() == 5 and changed == 5)
+for id = 2, 6 do assert(Track.Add(row(id)) == true) end
+assert(Track.Has(6) and #Track.List() == 6 and changed == 6, "a sixth item is tracked: no cap")
+assert(Track.Remove(6) == true and changed == 7)
 
 -- Remove: by id, once, oldest stay on top.
-assert(Track.Remove(3) == true and changed == 6 and not Track.Has(3) and not Track.Full())
-assert(Track.Remove(3) == false and changed == 6)
+assert(Track.Remove(3) == true and changed == 8 and not Track.Has(3))
+assert(Track.Remove(3) == false and changed == 8)
 local ids = {}
 for i, e in ipairs(Track.List()) do ids[i] = e.id end
 assert(table.concat(ids, ",") == "1,2,4,5")
@@ -159,13 +158,13 @@ ns.Score.ForLink = function() return nil end
 -- Check: nothing to do while the items are elsewhere; in bags = done: removed at once, event once, no chat line.
 local lines = #W.lines
 changed = 0
-W.fire("BAG_UPDATE_DELAYED")
+ns.Fire("EG_BAGS_CHANGED")
 assert(#obtained == 0 and changed == 0 and #Track.List() == 2)
 bags[10] = 1
-W.fire("BAG_UPDATE_DELAYED")
+ns.Fire("EG_BAGS_CHANGED")
 assert(not Track.Has(10) and Track.Has(11) and changed == 1 and #obtained == 1 and #W.lines == lines)
 assert(obtained[1].id == 10 and obtained[1].entry.id == 10 and obtained[1].entry.slot == 1 and obtained[1].entry.gain == 24 and obtained[1].entry.gainText == "Head +24%")
-W.fire("BAG_UPDATE_DELAYED")
+ns.Fire("EG_BAGS_CHANGED")
 assert(#obtained == 1 and changed == 1, "once")
 
 -- Worn directly (never in the bags) counts the same; so does a login with the item already there.
@@ -183,7 +182,7 @@ Track.Remove(12)
 -- Bags -> gone before the next check: the item is still tracked (the check only looks at now).
 Track.Add(row(14))
 bags[14] = nil
-W.fire("BAG_UPDATE_DELAYED")
+ns.Fire("EG_BAGS_CHANGED")
 assert(Track.Has(14) and #obtained == 3)
 Track.Remove(14)
 
@@ -192,7 +191,7 @@ combat = true
 Track.Add(row(15))
 Track.Add(row(16, 2))
 bags[15], bags[16] = 1, 1
-W.fire("BAG_UPDATE_DELAYED")
+ns.Fire("EG_BAGS_CHANGED")
 assert(#Track.List() == 0 and #obtained == 3, "held")
 combat = false
 W.fire("PLAYER_REGEN_ENABLED")
@@ -200,14 +199,49 @@ assert(#obtained == 5 and obtained[4].id == 15 and obtained[5].id == 16 and obta
 W.fire("PLAYER_REGEN_ENABLED")
 assert(#obtained == 5, "sent once")
 
+-- Per spec: each spec has its own list; the same item may be tracked for two specs; Has, Of and Blocks follow the spec
+-- shown (Spec.Current); Remove with a spec takes only that one, without one every spec's; an entry saved without a spec
+-- belongs to the current spec; Check covers every spec and announces an item once.
+assert(#Track.List() == 0 and ns.Spec.Current() == "arms")
+Track.Add(row(40))
+assert(ns.Spec.Set("fury") and ns.Spec.Current() == "fury")
+assert(not Track.Has(40) and Track.Has(40, "arms") and #Track.Of() == 0 and #Track.Blocks() == 0, "fury sees an empty list")
+assert(Track.Add(row(41)) == true and Track.Add(row(40)) == true, "the same item again, for fury")
+assert(#Track.List() == 3 and Track.List()[3].spec == "fury")
+local function idsOf(list)
+	local out = {}
+	for i, e in ipairs(list) do out[i] = e.id end
+	return table.concat(out, ",")
+end
+assert(idsOf(Track.Of()) == "41,40" and idsOf(Track.Of("arms")) == "40" and idsOf(Track.Blocks()) == "41,40")
+ns.Spec.Set("arms")
+assert(idsOf(Track.Of()) == "40" and idsOf(Track.Blocks()) == "40" and not Track.Has(41), "switching back shows arms' list")
+assert(Track.Remove(40, "fury") and Track.Has(40) and not Track.Has(40, "fury"), "only fury's entry goes")
+Track.Add({ itemID = 42, slot = 1 })
+Track.List()[#Track.List()].spec = nil
+assert(Track.Has(42) and idsOf(Track.Of()) == "40,42", "no spec: the current spec's")
+ns.Spec.Set("fury")
+assert(Track.Has(42) and idsOf(Track.Of()) == "41,42", "and still the current one after a switch")
+Track.Remove(42)
+Track.Add(row(40))
+local got = #obtained
+bags[40] = 1
+ns.Fire("EG_BAGS_CHANGED")
+assert(#obtained == got + 1 and obtained[#obtained].id == 40 and not Track.Has(40) and not Track.Has(40, "arms"), "both specs' entries go, one announcement")
+bags[40] = nil
+assert(Track.Remove(41) and #Track.List() == 0)
+ns.Spec.Set("auto")
+
 -- A secret character name has no saved store: the list lives for the session.
 issecretvalue = function(v) return v == "Ann" end
 assert(ns.Char() == nil)
 assert(Track.Add(row(20)) == true and Track.Has(20) and #Track.List() == 1 and Track.Remove(20) and #Track.List() == 0)
 issecretvalue = nil
 
--- Zone alerts: Track.Here is pure; the events announce once per item per visit, in chat and as EG_TRACKED_HERE.
+-- Zone alerts: Track.Here is pure; the events announce once per item per visit, in chat and as EG_TRACKED_HERE; several
+-- items at once are one alert. A Shaman: 30 is tracked for Enhancement, 31 for Elemental; both count wherever you are.
 local Z = dofile(here .. "/wow.lua")(here .. "/..", {
+	class = "SHAMAN",
 	items = {
 		[30] = { src = { { t = "quest", id = 5, lvl = 10 }, { t = "drop", id = 100, zone = 1 } } },
 		[31] = { src = { { t = "drop", id = 101, zone = 291 } } },
@@ -221,7 +255,7 @@ local at, zcombat = 1, false
 C_Map = { GetBestMapForUnit = function() return at end }
 function InCombatLockdown() return zcombat end
 C_Item = { GetItemInfo = function() return nil end, RequestLoadItemDataByID = function() end, GetItemCount = function() return 0 end, IsEquippedItem = function() return false end }
-Z.ns.Npcs = { [100] = { n = "Edwin VanCleef" } }
+Z.ns.Npcs = { [100] = { n = "Edwin VanCleef" }, [102] = { n = "Hogger" } }
 assert(loadfile(here .. "/../Track.lua"))("GearHerald", Z.ns)
 Z.login()
 local zns, zTrack = Z.ns, Z.ns.Track
@@ -233,9 +267,11 @@ local function ids(hits)
 	for i, h in ipairs(hits) do out[i] = h.entry.id end
 	return table.concat(out, ",")
 end
-for id = 30, 34 do zTrack.List()[#zTrack.List() + 1] = { id = id, slot = 1, added = 1, src = id == 30 and "quest:5" or nil } end
+for id = 30, 34 do zTrack.List()[#zTrack.List() + 1] = { id = id, slot = 1, added = 1, src = id == 30 and "quest:5" or nil, spec = id == 31 and "ele" or "enh" } end
+zTrack.List()[#zTrack.List() + 1] = { id = 30, slot = 1, added = 2, spec = "ele" }
+assert(zns.Spec.Current() == "enh" and #zTrack.Of() == 4 and #zTrack.Of("ele") == 2)
 
-assert(ids(zTrack.Here(inZone(1))) == "30,31", "zone 1: the drop there and the instance entered from it; the other faction and the class-locked drop miss")
+assert(ids(zTrack.Here(inZone(1))) == "30,31", "zone 1: the drop there and the instance entered from it (every spec, 30 once); the other faction and the class-locked drop miss")
 assert(zTrack.Here(inZone(1))[1].src.id == 100 and zTrack.Here(inZone(1))[1].entry == zTrack.List()[1], "a tracked quest source with no place does not hide the drop here")
 assert(ids(zTrack.Here(inZone(2))) == "32", "another zone lists only what is there")
 assert(ids(zTrack.Here(inZone(291))) == "31", "inside the instance")
@@ -249,42 +285,37 @@ assert(ids(zTrack.Here(done)) == "30,31", "a done quest source is skipped, the d
 at, alerts = 1, {}
 zns.Fire("PLAYER_ENTERING_WORLD")
 zns.Fire("ZONE_CHANGED_NEW_AREA")
-local ours = {}
-for _, a in ipairs(alerts) do ours[#ours + 1] = a.id end
-table.sort(ours)
-assert(table.concat(ours, ",") == "30,31", table.concat(ours, ",") .. " once each, not twice")
-assert(alerts[1].text and alerts[1].src.zone, "text and source ride along")
-local text30
-for _, a in ipairs(alerts) do if a.id == 30 then text30 = a.text end end
-assert(text30 == "drops from Edwin VanCleef", text30)
-assert(Z.said("Tracked gear here: item 30 %(drops from Edwin VanCleef%)"), "one chat line")
+assert(#alerts == 1 and alerts[1].id == 30 and alerts[1].text == "2 tracked items here", "the Enhancement and the Elemental item: one alert, not two")
+assert(alerts[1].entry.id == 30 and alerts[1].src.zone == 1, "the first item's entry and source ride along")
+assert(Z.said("Tracked gear here: item 30, item 31$"), "one chat line naming both")
 local said = #Z.lines
 zns.Fire("ZONE_CHANGED_NEW_AREA")
-assert(#alerts == 2 and #Z.lines == said, "still in the zone: nothing more")
+assert(#alerts == 1 and #Z.lines == said, "still in the zone: nothing more")
 
 at = 291
 zns.Fire("ZONE_CHANGED_NEW_AREA")
-assert(#alerts == 2, "entrance to inside the instance is the same visit")
+assert(#alerts == 1, "entrance to inside the instance is the same visit")
 at = 2
 zns.Fire("ZONE_CHANGED_NEW_AREA")
-assert(#alerts == 3 and alerts[3].id == 32, "another zone: its own item")
+assert(#alerts == 2 and alerts[2].id == 32 and alerts[2].text == "drops from Hogger", "another zone: its own item, with its source")
+assert(Z.said("Tracked gear here: item 32 %(drops from Hogger%)") and #Z.lines == said + 1, "one chat line")
 at = 1
 zns.Fire("ZONE_CHANGED_NEW_AREA")
-assert(#alerts == 5, "left and came back: announced again")
+assert(#alerts == 3, "left and came back: announced again")
 
 zns.db.prefs.alertZone = false
 at = 2
 zns.Fire("ZONE_CHANGED_NEW_AREA")
 at = 1
 zns.Fire("ZONE_CHANGED_NEW_AREA")
-assert(#alerts == 5, "pref off: silent")
+assert(#alerts == 3, "pref off: silent")
 zns.db.prefs.alertZone = true
 
 at = nil
 zns.Fire("PLAYER_ENTERING_WORLD")
 at = 1
 zns.Fire("ZONE_CHANGED_NEW_AREA")
-assert(#alerts == 5, "a load screen with no map does not forget the visit")
+assert(#alerts == 3, "a load screen with no map does not forget the visit")
 
 at = 2
 zns.Fire("ZONE_CHANGED_NEW_AREA")
@@ -294,9 +325,9 @@ zns.Fire("ZONE_CHANGED_NEW_AREA")
 assert(#alerts == 0 and #Z.lines == said, "held in combat")
 zcombat = false
 Z.fire("PLAYER_REGEN_ENABLED")
-assert(#alerts == 2 and #Z.lines == said + 2, "announced after combat")
+assert(#alerts == 1 and alerts[1].text == "2 tracked items here" and #Z.lines == said + 1, "announced after combat, as one")
 Z.fire("PLAYER_REGEN_ENABLED")
-assert(#alerts == 2, "once")
+assert(#alerts == 1, "once")
 
 -- Never a frame: this file builds none.
 local frames = #W.frames

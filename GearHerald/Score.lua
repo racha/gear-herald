@@ -3,10 +3,13 @@
 --   Score.Resolve(spec, level, solo, stats?, mult?, fitted?)  the flat weight table in use: stats (default spec.max; a
 --                         profile's bracket from ns.StatWeights.Get); below 60 the doc's leveling modifiers (ns.LevelMods)
 --                         and the wand weight by level; a fitted bracket (already the weights in use) gets only the doc's
---                         sta, hp5 and armor floors;
---                         ns.SoloMods in solo mode; then each weight × mult[stat] (custom profile).
---   Score.WeightsFor(class, specKey, level, solo, weights?)  w, profile: Resolve with the profile and multipliers of the
---                         weights store (ns.Char().weights shape; default the player's); cleared on EG_WEIGHTS_CHANGED.
+--                         sta, hp5 and armor floors (a healer's armor floor is half; dps roles only in solo mode, else
+--                         the armorTie floor);
+--                         ns.SoloMods in solo mode; a healer's sp at least its heal and Spirit at most spec.spiInt × Int;
+--                         then each weight × mult[stat] (a 1.0.x custom store passed by code).
+--   Score.WeightsFor(class, specKey, level, solo, weights?)  w, profile: the custom profile the weights store uses for
+--                         the spec as written (profile "custom"), else Resolve with its base (ns.StatWeights.For; default
+--                         the player's store); cleared on EG_WEIGHTS_CHANGED.
 --   Score.Caps(spec, level, dw, totals?)  caps = { [stat] = { {upTo rating, factor}, ... } } (the dual-wield hit segment
 --                         counts only for a non-ranged spec whose scored set holds an off-hand weapon) and the player's totals
 --                         { [stat] = rating } (live GetCombatRating plus talent hit, else totals or 0); rates are ns.Ratings.
@@ -18,7 +21,7 @@
 --   Score.Value(item, st, slot)  Σ w·stat (capped stats only for the part between the player's total without that
 --                         slot and the cap; when the profile's spec says suffix = "best", an unrolled random-suffix row
 --                         (rsMean, a data row; links carry their real roll) counts its base stats plus its pool's best
---                         suffix for w, else rsMean) + weapon DPS·w (off-hand ×0.5, dagger and slow-2H bonuses) × armor-type
+--                         suffix for w, else rsMean) + weapon DPS·w (off-hand ×0.5, dagger bonus) × main-hand speed (slow specs) × armor-type
 --                         factor, + Score.Fx. item = ns.Items-shaped { itemID?, slot = invType, cls, sub, stats, dps, spd,
 --                         set? }. A one-school spell damage stat (sp_<school>) weighs w.sp × ns.SchoolShare; damage-only spell power
 --                         (spdmg) w.sp, for healers × their largest school share.
@@ -26,7 +29,7 @@
 --                         ns.SetEffects threshold it completes, from st.sets without the piece in slot), each part capped
 --                         at max(Fx.CAP · stat value, Fx.FLOOR · level). A proc fires at most as often as its trigger (spell casts none
 --                         for warriors, rogues, hunters; melee swings none from held items, relics or a ranged spec's off
---                         hand; hits taken for tanks and solo melee only) and once a cooldown (under 1 s = none). rows = { { label, kind, unit = "dps"|"hps"|
+--                         hand, a tenth from a ranged spec's main-hand weapon; hits taken for tanks and solo melee only) and once a cooldown (under 1 s = none). rows = { { label, kind, unit = "dps"|"hps"|
 --                         "stat"|"ep", amount, stat?, value, est?, cond?, c, set? } }, value descending, zero rows
 --                         dropped. 0, {} without itemID or without Data/Effects.lua.
 --   Score.Why(item, st, slot)  { rows = { { key, amount, weight, value } }, fx, fxCapped, over, factor, notes }: what the
@@ -34,7 +37,8 @@
 --                         stat, |value| descending, zero rows dropped; fx = Score.Fx rows of the item minus those of what
 --                         it replaces, merged by label and stat; Σ value + Σ fx value = Value - Base. Weapon DPS keys:
 --                         dps, rdps, wand. notes.effects = an effect with no value yet (ns.FxLeft, else item.fx).
---   Score.ArmorFactor(item, class, level, role)  ns.ArmorSteps[role] by steps below the heaviest type the class wears.
+--   Score.ArmorFactor(item, class, level, role, solo)  ns.ArmorSteps[role] by steps below the heaviest type the class
+--                         wears; melee only in solo mode.
 --   Score.Pct(delta, base, level)  display % = delta / max(base, FLOOR · level).
 --   Score.Base(invType, slot, st)  the worn value a candidate for slot is measured against (weapon sets; a main-hand 1H
 --                         without dual wield replaces a whole worn 2H, with it half).
@@ -47,7 +51,8 @@
 --   Score.ReqLevel(item)  effective required level 0..60: rl when > 1, else the lowest quest src lvl (vanilla quest
 --                         rewards carry rl 0 or 1; the quest gates them), else il - 5.
 --   Score.CanUse(item, class, level, skills?)  false also when skills is given and lacks the item's profession or rank.
---   Score.SlotsFor(invType, class), Score.Fits(invType, slot, spec)
+--   Score.SlotsFor(invType, class), Score.Fits(invType, slot, spec)  (a ranged spec never fits a thrown weapon: hunter
+--                         shots need a bow, gun or crossbow; a worn thrown weapon gives it no rdps).
 --   Score.State(level)    Build for the player now. Score.ForLink(link)  Judge for the player plus best (no carried
 --                         item gains more there; an ignored item is never best nor counted as carried); a level-gated
 --                         item (reason "level") keeps canUse, reason and fromLevel, with gain, slot, upgrade and empty from
@@ -69,6 +74,10 @@ local ARMOR, WEAPON = 4, 2
 local SHIELD, LIBRAM, IDOL, TOTEM = 6, 7, 8, 9
 local TWO_HAND, ONE_HAND, FINGER, TRINKET = 17, 13, 11, 12
 local WAND, DAGGER = 19, 15
+local THROWN = 25
+-- A hunter's melee weapon: procs fire this share of the full rate (the hunter mostly shoots), and its DPS weight stays at
+-- most RANGED_DPS, so stats decide and DPS only breaks near-ties.
+local RANGED_MELEE, RANGED_DPS = 0.1, 0.05
 
 Score.THRESHOLD = 3
 -- The % is measured against the worn item (as RestedXP does); FLOOR EP per level only stands in for a near-empty slot, so a gray
@@ -110,9 +119,12 @@ function Score.Resolve(spec, level, solo, stats, mult, fitted)
 			if healer then for k, v in pairs(mods.healer) do w[k] = v end end
 		end
 		-- Survival floors hold for fitted brackets too: the fit drops armor or sta in some (shadow upTo 14, prot 20-24).
-		w.sta = math.max(w.sta or 0, mods.sta)
-		w.hp5 = math.max(w.hp5 or 0, hp5)
-		w.armor = math.max(w.armor or 0, tank and mods.tankArmor or mods.armor)
+		-- Dps roles get them only with Extra survival: the dps sims give sta and armor no value.
+		if solo or tank or healer then
+			w.sta = math.max(w.sta or 0, mods.sta)
+			w.hp5 = math.max(w.hp5 or 0, hp5)
+		end
+		w.armor = math.max(w.armor or 0, tank and mods.tankArmor or healer and mods.healerArmor or solo and mods.armor or mods.armorTie)
 	end
 	if solo then
 		local mods = ns.SoloMods
@@ -121,6 +133,9 @@ function Score.Resolve(spec, level, solo, stats, mult, fitted)
 			w.int, w.spi, w.mp5 = (w.int or 0) + mods.casterInt, (w.spi or 0) + mods.casterSpi, (w.mp5 or 0) + mods.casterMp5
 		end
 	end
+	-- Spell power heals point for point; fitted brackets that weigh it below healing undervalue it.
+	if healer then w.sp = math.max(w.sp or 0, w.heal or 0) end
+	if spec.spiInt and w.spi then w.spi = math.min(w.spi, (w.int or 0) * spec.spiInt) end
 	-- Last, so ×M scales the weight in use: the healer table and the floors above would overwrite an earlier one.
 	for k, m in pairs(mult or NONE) do if w[k] then w[k] = w[k] * m end end
 	resolved[key] = w
@@ -128,14 +143,17 @@ function Score.Resolve(spec, level, solo, stats, mult, fitted)
 end
 ns.On("EG_WEIGHTS_CHANGED", function() resolved = {} end)
 
--- w, profile for class/specKey at level: the weights store's profile (default the player's, ns.StatWeights.Store())
--- and, when custom, its multipliers for that spec. nil for an unknown spec.
+-- w, profile for class/specKey at level from the weights store (default the player's, ns.StatWeights.Store()): a custom
+-- profile's stats as written (profile "custom"; no level modifiers or floors, the hit caps still apply in Value), else
+-- Default's base resolved. nil for an unknown spec.
 function Score.WeightsFor(class, specKey, level, solo, weights)
 	local spec = ns.Weights[class] and ns.Weights[class][specKey]
 	if not spec then return nil end
 
 	local SW = ns.StatWeights
-	local profile, mult = SW.For(weights or SW.Store(), specKey)
+	local profile, mult, custom = SW.For(weights or SW.Store(), specKey)
+	if custom then return custom, "custom" end
+
 	local stats, fitted = SW.Get(class, specKey, level, profile)
 	return Score.Resolve(spec, level, solo, stats, mult, fitted), profile
 end
@@ -253,7 +271,7 @@ local function suffixed(item, st)
 	return stats
 end
 
--- { [key] = { amount, weight, value } } before the item multiplier, and that multiplier (armor type × slow 2H).
+-- { [key] = { amount, weight, value } } before the item multiplier, and that multiplier (armor type × main-hand speed).
 local function parts(item, st, slot)
 	local w, caps, totals, spec = st.w, st.caps or NONE, st.totals or NONE, st.spec
 	local own = st.worn and st.worn[slot]
@@ -272,14 +290,22 @@ local function parts(item, st, slot)
 	if dps > 0 then
 		local key = item.sub == WAND and "wand" or slot == RANGED_SLOT and "rdps" or "dps"
 		local counted, weight = dps, w[key] or 0
+		-- Every hunter shot needs a bow, gun or crossbow; a worn thrown weapon shoots none.
+		if spec.role == "ranged" then
+			if key == "dps" then weight = math.min(weight, RANGED_DPS) end
+			if key == "rdps" and item.slot == THROWN then weight = 0 end
+		end
 		if item.cls == WEAPON and slot == OFF_HAND then counted = counted * 0.5 end
 		if spec.dagger and slot == 16 and item.sub == DAGGER then counted = counted * 1.1 end
 		out[key] = { amount = dps, weight = weight, value = counted * weight }
 	end
 
-	local mult = Score.ArmorFactor(item, st.class, st.level, spec.role)
-	-- Classic: special attacks scale with weapon speed; +2% per 0.5 s past 3.0 on two-handers.
-	if spec.slow and item.slot == TWO_HAND and (item.spd or 0) > 3 then mult = mult * (1 + 0.04 * (item.spd - 3)) end
+	local mult = Score.ArmorFactor(item, st.class, st.level, spec.role, st.solo)
+	-- Classic: special attacks scale with weapon speed, so a slow spec's main hand gains or loses 12% per second from a
+	-- typical 3.5 s two-hander or 2.4 s one-hander (the wowsims cells: arms, fury and ret took slow weapons; 4% past 3.0 on
+	-- 2Hs alone missed). Two references keep a dual wielder's pair against a 2H where it was.
+	local spd = item.cls == WEAPON and slot == 16 and spec.slow and item.spd
+	if spd then mult = mult * (1 + 0.12 * (spd - (item.slot == TWO_HAND and 3.5 or 2.4))) end
 	return out, mult
 end
 
@@ -323,10 +349,12 @@ local function swings(item, slot, st)
 end
 
 -- Trigger events per minute. A weapon proc counts its own swings; anything else the hands it rides with. Being hit
--- counts for tanks, and for melee only while soloing.
+-- counts for tanks, and for melee only while soloing. Any hit is the ranged shots plus the melee hits, a hunter's at
+-- RANGED_MELEE: one shooting is not swinging. Ferals cast nothing in form.
 local function events(on, item, slot, st)
 	local F, role = ns.Fx, st.spec.role
-	if on == "spell" then return not NO_SPELLS[st.class] and F.CASTS[role] or 0 end
+	if on == "hit" then return events("ranged", item, slot, st) + (swings(item, slot, st) and events("melee", item, slot, st) * (role == "ranged" and RANGED_MELEE or 1) or 0) end
+	if on == "spell" then return not NO_SPELLS[st.class] and not FERAL[st.specKey] and F.CASTS[role] or 0 end
 	if on == "heal" then return role == "healer" and F.CASTS.healer or 0 end
 	if on == "taken" then return (role == "tank" or role == "melee" and st.solo) and F.TAKEN[role] or 0 end
 	if on == "ranged" then
@@ -347,8 +375,10 @@ end
 local function perMinute(e, item, slot, st)
 	local on = e.on or "melee"
 	if on == "melee" and not swings(item, slot, st) then return 0 end
-	if e.ppm then return e.ppm end
-	return e.pct and e.pct / 100 * events(on, item, slot, st) or 0
+	local share = on == "melee" and st.spec.role == "ranged" and item.cls == WEAPON and (slot == 16 or slot == OFF_HAND) and RANGED_MELEE or 1
+	-- A PPM proc with a client trigger fires no more often than that trigger: a spell PPM never procs for a rogue.
+	if e.ppm then return math.min(e.ppm * share, e.on and events(on, item, slot, st) or math.huge) end
+	return e.pct and e.pct / 100 * events(on, item, slot, st) * share or 0
 end
 
 -- A cooldown under 1 s is a client proc-category artefact (10-100 ms), not a real limit: no cooldown.
@@ -511,7 +541,7 @@ function Score.Fx(item, st, slot)
 	return total, rows
 end
 
--- Effects add after the armor-type and slow-2H multiplier: neither scales a proc.
+-- Effects add after the armor-type and weapon-speed multiplier: neither scales a proc.
 function Score.Value(item, st, slot)
 	local base = statValue(item, st, slot)
 	return base + (effects(item, st, slot, base))
@@ -540,7 +570,9 @@ local function set(...)
 end
 local WEAPONS = {
 	WARRIOR = set(0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 15, 16, 18), PALADIN = set(0, 1, 4, 5, 6, 7, 8),
-	HUNTER = set(0, 1, 2, 3, 6, 7, 8, 10, 13, 15, 16, 18), ROGUE = set(2, 3, 4, 7, 13, 15, 16, 18),
+	HUNTER = set(0, 1, 2, 3, 6, 7, 8, 10, 13, 15, 16, 18),
+	-- Forever gave rogues one-hand axes (SkillLineAbility 1.60.1, Axes ClassMask 79; Era had none), not two-hand.
+	ROGUE = set(0, 2, 3, 4, 7, 13, 15, 16, 18),
 	PRIEST = set(4, 10, 15, 19), SHAMAN = set(0, 1, 4, 5, 10, 13, 15), MAGE = set(7, 10, 15, 19), WARLOCK = set(7, 10, 15, 19),
 	-- Forever gave druids polearms (SkillLineAbility 1.60.1; Era had none).
 	DRUID = set(4, 5, 6, 10, 13, 15),
@@ -602,10 +634,11 @@ function Score.SlotsFor(invType, class)
 	return SLOTS[invType]
 end
 
--- Steps below the heaviest type the class wears at this level; cloaks (invType 16) are cloth for everyone.
-function Score.ArmorFactor(item, class, level, role)
+-- Steps below the heaviest type the class wears at this level; cloaks (invType 16) are cloth for everyone. Melee pays
+-- them only for Extra survival: the dps sims give armor type no value (plate arms, fury, ret took leather in the cells).
+function Score.ArmorFactor(item, class, level, role, solo)
 	local max, steps = ARMOR_MAX[class], ns.ArmorSteps[role]
-	if not max or not steps or item.cls ~= ARMOR or item.slot == 16 or item.sub < 1 or item.sub > 4 then return 1 end
+	if not max or not steps or role == "melee" and not solo or item.cls ~= ARMOR or item.slot == 16 or item.sub < 1 or item.sub > 4 then return 1 end
 
 	local n = max[level >= 40 and 2 or 1] - item.sub
 	if n <= 0 then return 1 end
@@ -615,6 +648,8 @@ end
 local OFFHAND_KIND = { [14] = "shield", [23] = "held" }
 
 function Score.Fits(invType, slot, spec)
+	if invType == THROWN and spec.role == "ranged" then return false end
+
 	local hands = spec.twoHand
 	if invType == TWO_HAND then return hands ~= "no" end
 	if hands == "yes" and (slot == 16 or slot == 17) then return false end
@@ -689,7 +724,7 @@ function Score.Why(item, st, slot)
 	for _, row in pairs(fxBy) do if row.value ~= 0 then fx[#fx + 1] = row end end
 	table.sort(fx, byValue)
 	local notes = { effects = unscored(item) or nil, random = item.rs and not item.rsMean and true or nil }
-	return { rows = rows, fx = fx, fxCapped = fxCapped, over = over, factor = Score.ArmorFactor(item, st.class, st.level, st.spec.role), notes = notes }
+	return { rows = rows, fx = fx, fxCapped = fxCapped, over = over, factor = Score.ArmorFactor(item, st.class, st.level, st.spec.role, st.solo), notes = notes }
 end
 
 -- By id, not by walking the list: lines under a collapsed header are not in it. A failing or secret read counts as false.
@@ -784,7 +819,9 @@ local LINK_CAP = 300
 local verdicts, count, state, later, bagBest, owned = {}, 0, nil, {}, nil, nil
 
 local function reset() verdicts, count, state, later, bagBest, owned = {}, 0, nil, {}, nil, nil end
-for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "BAG_UPDATE_DELAYED", "COMBAT_RATING_UPDATE", "EG_PREFS_CHANGED", "EG_WEIGHTS_CHANGED", "SKILL_LINES_CHANGED", "EG_ITEMS_LOADED" }) do ns.On(event, reset) end
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "COMBAT_RATING_UPDATE", "EG_PREFS_CHANGED", "EG_WEIGHTS_CHANGED", "SKILL_LINES_CHANGED", "EG_ITEMS_LOADED" }) do ns.On(event, reset) end
+-- What is carried or banked moves no weight or worn piece: the states stay, only the verdicts that read the bags go.
+for _, event in ipairs({ "EG_BAGS_CHANGED", "EG_BANK_CHANGED" }) do ns.On(event, function() verdicts, count, bagBest, owned = {}, 0, nil, nil end) end
 
 function Score.Current()
 	state = state or Score.State()
@@ -817,12 +854,13 @@ end
 -- No source the player can reach: every one is the other faction's, another class's quest or a kind set to Never.
 -- Zone and effort limits and the quest-level gate are left out (level = huge): they hide a source for now, they don't lock it.
 local function unreachable(id, st)
-	local srcs = ((ns.Items or NONE)[id] or NONE).src
+	local item = (ns.Items or NONE)[id] or NONE
+	local srcs = item.src
 	if not srcs or not ns.Effort or has(id, st) or (ns.AHCache or NONE)[id] then return false end
 
 	local prefs, live = ns.db and ns.db.prefs or NONE, ns.Suggest and ns.Suggest.Context and ns.Suggest.Context() or NONE
 	local ctx = { class = st.class, level = math.huge, playerLevel = st.level, skills = live.skills, prefs = { src = prefs.src } }
-	return ns.Effort.Best(srcs, ctx, UnitFactionGroup and UnitFactionGroup("player")) == nil
+	return ns.Effort.Best(srcs, ctx, UnitFactionGroup and UnitFactionGroup("player"), nil, item.il) == nil
 end
 
 function Score.ForLink(link)
