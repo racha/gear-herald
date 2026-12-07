@@ -24,6 +24,7 @@ local char = W.ns.Char()
 assert(char.spec == "auto" and next(char.alerted) == nil and next(char.collapsed) == nil and db.chars["Ann-Realm"] == char)
 assert(type(char.tracked) == "table" and #char.tracked == 0 and type(char.bank) == "table" and #char.bank == 0 and db.prefs.src.bank == "normal")
 assert(db.guide == nil, "fresh db: no guide, so the welcome shows")
+assert(char.offspec == "none" and char.offspecSet == "auto", "off-spec line: off, sets by name")
 
 -- guide (UI/Guide.lua): { done = true } kept; any other done, unknown keys or a non-table dropped, each a counted fix.
 local function guideFixes(guide)
@@ -205,6 +206,28 @@ assert(fixed.use.arms == nil and fixed.use.fury == nil and fixed.use[4] == nil a
 local notTable = tracked({ weights = "leveling" })
 notTable.login()
 assert(type(notTable.ns.db.chars["Ann-Realm"].weights.use) == "table" and notTable.said("repaired"), "not a table")
+
+-- Off-spec (OffSpec.lua): offspec "none" or a spec key of the class, offspecSet "auto", "owned" or a set id >= 0. An old
+-- save gets the defaults silently; damaged values are repaired; another character's unknown key waits for its own login.
+local function offspec(char, who)
+	local O = new({ chars = { [who or "Ann-Realm"] = char } })
+	O.login()
+	return O.ns.db.chars[who or "Ann-Realm"], O.said("repaired")
+end
+local oc, said = offspec({ spec = "auto" })
+assert(oc.offspec == "none" and oc.offspecSet == "auto" and not said, "old save: defaults, no repair line")
+for _, good in ipairs({ { "prot", 3 }, { "none", "owned" }, { "fury", 0 }, { "arms", "auto" } }) do
+	oc, said = offspec({ offspec = good[1], offspecSet = good[2] })
+	assert(oc.offspec == good[1] and oc.offspecSet == good[2] and not said, good[1])
+end
+for _, junk in ipairs({ { "resto", -1 }, { 5, 1.5 }, { true, "best" }, { "Prot", "3" } }) do
+	oc, said = offspec({ offspec = junk[1], offspecSet = junk[2] })
+	assert(oc.offspec == "none" and oc.offspecSet == "auto" and said, tostring(junk[1]))
+end
+oc, said = offspec({ offspec = "resto" }, "Bob-Realm")
+assert(oc.offspec == "resto" and not said, "another character's key waits for its login")
+oc, said = offspec({ offspec = 5 }, "Bob-Realm")
+assert(oc.offspec == "none" and said, "not a string: repaired for anyone")
 
 -- Profiles (account-wide): names 1-32 characters, trimmed; stats are numbers clamped to 0..20; anything else goes.
 local long = string.rep("x", 33)

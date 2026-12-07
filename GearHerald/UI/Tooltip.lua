@@ -4,7 +4,7 @@
 --                             env = { verdict(link), top(slot, n), wornLink(slot), level, ahead?,
 --                             specLabel?, slotsFor(link) -> slots, equipLoc, offer?(link) -> ns.AHCache entry, now?,
 --                             coins?(copper), fx?(link, slot) -> row, total (the item's largest effect row of Score.Fx and its whole
---                             value), fxText?(row) -> "≈ +0.8 DPS" }.
+--                             value), fxText?(row) -> "≈ +0.8 DPS", off?(link) -> OffSpec.ForLink verdict }.
 --                             Every item the class can wear gets one line: upgrade, New, "-6% vs equipped" or "About the same as
 --                             equipped"; a level-gated one adds "at level 27" / "from level 27" within the look-ahead window.
 --                             One the player lacks the profession for (verdict reason "skill") gets a grey "Needs Engineering 140".
@@ -15,6 +15,9 @@
 --                             (Enchant.Best) has one: "Enchant: Minor Agility (+3 Agility)" in green, then in grey how to get it:
 --                             "You know it" (env.knows?(spell)), "Enchanting 115 · ask an enchanter", or "<kit> · <first source>"
 --                             (names from env.npcs?, env.quests?, env.objects?). Nothing when the current enchant is the best.
+--                             A usable item that is an off-spec upgrade or New (env.off) gets one more line after those:
+--                             "+12% upgrade · Chest · vs Resto" / "New: fills your empty Neck slot · vs best you own", the
+--                             off-spec's label on the right; nothing for a worse or same off-spec verdict.
 --   ns.tipSkip                set by our own UI around a tooltip it fills itself: no line is added then.
 local _, ns = ...
 local Tooltip = {}
@@ -115,6 +118,30 @@ local function withEnchant(out, slot, env)
 	return out
 end
 
+local function withOff(out, link, equipLoc, env)
+	local o = env.off and env.off(link)
+	if not (o and o.canUse and o.gain and (o.empty or o.upgrade)) then return out end
+
+	local word = slotWord(o.slot, equipLoc)
+	local text = o.empty and "New: fills your empty " .. (word or "gear") .. " slot" or string.format("+%d%% upgrade%s", whole(o.gain), at(word))
+	out[#out + 1] = { left = text .. " · " .. o.label, right = o.specLabel, color = "GREEN_FONT_COLOR" }
+	return out
+end
+
+local function usable(v, link, word, env)
+	local spec, threshold = env.specLabel, ns.Score.THRESHOLD
+	if not v.gain then return {} end
+
+	-- Verdicts without an empty flag: an unworn target slot counts.
+	local empty = v.empty
+	if empty == nil then empty = v.slot ~= nil and not env.wornLink(v.slot) end
+	if empty then return withFx(withOffer({ { left = "New: fills your empty " .. (word or "gear") .. " slot", right = spec, color = "GREEN_FONT_COLOR" } }, link, env), link, v.slot, env) end
+
+	if v.gain >= threshold then return withFx(withOffer({ { left = string.format("+%d%% upgrade%s", whole(v.gain), at(word)), right = spec, color = "GREEN_FONT_COLOR" } }, link, env), link, v.slot, env) end
+	if v.gain <= -threshold then return withFx({ { left = string.format("%d%% vs equipped%s", whole(v.gain), at(word)), right = spec, color = "GRAY_FONT_COLOR" } }, link, v.slot, env) end
+	return withFx({ { left = "About the same as equipped" .. at(word), right = spec, color = "GRAY_FONT_COLOR" } }, link, v.slot, env)
+end
+
 function Tooltip.Lines(link, env)
 	local v = env.verdict(link)
 	if not v then return {} end
@@ -141,16 +168,7 @@ function Tooltip.Lines(link, env)
 		if v.gain < threshold then return withFx({ { left = string.format("About the same as equipped from level %d%s", v.fromLevel, at(word)), right = spec, color = "GRAY_FONT_COLOR" } }, link, v.slot, env) end
 		return {}
 	end
-	if not v.gain then return {} end
-
-	-- Verdicts without an empty flag: an unworn target slot counts.
-	local empty = v.empty
-	if empty == nil then empty = v.slot ~= nil and not env.wornLink(v.slot) end
-	if empty then return withFx(withOffer({ { left = "New: fills your empty " .. (word or "gear") .. " slot", right = spec, color = "GREEN_FONT_COLOR" } }, link, env), link, v.slot, env) end
-
-	if v.gain >= threshold then return withFx(withOffer({ { left = string.format("+%d%% upgrade%s", whole(v.gain), at(word)), right = spec, color = "GREEN_FONT_COLOR" } }, link, env), link, v.slot, env) end
-	if v.gain <= -threshold then return withFx({ { left = string.format("%d%% vs equipped%s", whole(v.gain), at(word)), right = spec, color = "GRAY_FONT_COLOR" } }, link, v.slot, env) end
-	return withFx({ { left = "About the same as equipped" .. at(word), right = spec, color = "GRAY_FONT_COLOR" } }, link, v.slot, env)
+	return withOff(usable(v, link, word, env), link, equipLoc, env)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -194,7 +212,7 @@ local function environment()
 	local spec = weights and weights[ns.Spec.Current()]
 	local Score = ns.Score
 	cached = {
-		verdict = Score.ForLink, top = top, wornLink = wornLink, level = level,
+		verdict = Score.ForLink, off = ns.OffSpec and ns.OffSpec.ForLink, top = top, wornLink = wornLink, level = level,
 		ahead = ns.db.prefs.ahead, specLabel = spec and spec.label, coins = GetMoneyString,
 		offer = function(link)
 			local id = tonumber(link:match("item:(%d+)"))

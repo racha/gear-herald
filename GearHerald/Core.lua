@@ -15,7 +15,8 @@
 --                            oldest first; each spec keeps its own), ignored = { [itemID] = true } (hidden from suggestions),
 --                            bank = { item link strings } (what the character bank held when it was last open: Suggest.lua,
 --                            at most 200), weights = { use = { [specKey] = "default" | a db.profiles name } } (Weights.lua
---                            ns.StatWeights; a spec without an entry uses Default) }.
+--                            ns.StatWeights; a spec without an entry uses Default), offspec = "none" | a Spec.List key (the
+--                            off-spec tooltip line, OffSpec.lua), offspecSet = "auto" | "owned" | an Equipment Manager set id }.
 --   ns.DEFAULT_WEIGHTS       the base table Default scores with ("leveling").
 --   ns.ProfileName(name, reserve?)  name trimmed and cut to 32 characters (less reserve, for a suffix), nil when empty; a
 --                            valid db.profiles key is its own result.
@@ -145,7 +146,7 @@ ns.On("PLAYER_REGEN_DISABLED", function() ns.Fire("EG_COMBAT_START") end)
 local SOURCES = { "quest", "vendor", "ah", "bank", "world", "rare", "dungeon", "raid", "craft", "rep", "pvp", "event", "unknown" }
 local PREF = { prefer = true, normal = true, avoid = true, never = true }
 local TOP = { version = true, debug = true, debugLog = true, prefs = true, profiles = true, chars = true, ah = true, lastTest = true, news = true, guide = true }
-local CHAR_KEYS = { spec = true, alerted = true, collapsed = true, tracked = true, ignored = true, bank = true, weights = true }
+local CHAR_KEYS = { spec = true, alerted = true, collapsed = true, tracked = true, ignored = true, bank = true, weights = true, offspec = true, offspecSet = true }
 local TRACKED_KEYS = { id = true, slot = true, src = true, added = true, gain = true, spec = true }
 local BANK_CAP = 200
 ns.SOURCES = SOURCES
@@ -227,6 +228,14 @@ end
 local function repairChar(char, path, fix, profiles, current)
 	dropUnknown(char, CHAR_KEYS, path, fix)
 	default(char, "spec", function(v) return type(v) == "string" end, "auto", path, fix)
+	-- An unknown off-spec key needs the class: another character's waits for its own login, like tracked.
+	local specs = current and ns.Spec and ns.Spec.List(select(2, UnitClass("player")))
+	default(char, "offspec", function(v)
+		if v == "none" or type(v) == "string" and not specs then return true end
+		for _, key in ipairs(specs or NONE) do if key == v then return true end end
+		return false
+	end, "none", path, fix)
+	default(char, "offspecSet", function(v) return v == "auto" or v == "owned" or int(v, 0, math.huge) end, "auto", path, fix)
 	local alerted = tableAt(char, "alerted", path, fix)
 	for slot, level in pairs(alerted) do
 		if not (int(slot, 1, 19) and int(level, 1, 60)) then
@@ -415,7 +424,7 @@ function ns.Char()
 	local key, chars = charKey(), ns.db.chars
 	if not key then return nil end
 
-	if not chars[key] then chars[key] = { spec = "auto", alerted = {}, collapsed = {}, tracked = {}, ignored = {}, bank = {}, weights = { use = {} } } end
+	if not chars[key] then chars[key] = { spec = "auto", offspec = "none", offspecSet = "auto", alerted = {}, collapsed = {}, tracked = {}, ignored = {}, bank = {}, weights = { use = {} } } end
 	return chars[key]
 end
 

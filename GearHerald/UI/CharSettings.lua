@@ -1,12 +1,15 @@
 -- Gear Herald settings list: the character page's Settings tab, in the left pane's list area. Every change writes
--- ns.db.prefs and fires EG_PREFS_CHANGED, so the page behind it refreshes at once. Own frames with the dropdown and
--- minimal checkbox art; no Blizzard Settings or Menu code.
---   CharSettings.ROWS        the rows in order: { kind = "section"|"stepper"|"check"|"cycle"|"profile"|"edit"|"ignored"|"buttons",
---                            label, key? (prefs key), source? (prefs.src kind; a check row is on unless that source is Never),
---                            weights? (the "profile" row, Stat weights: the current spec's ns.StatWeights choice), options?
---                            (a list, or fn() -> list), text? (a profile row's words for its values; others show as they are),
+-- ns.db.prefs (a char row ns.Char()) and fires EG_PREFS_CHANGED, so the page behind it refreshes at once. Own frames with
+-- the dropdown and minimal checkbox art; no Blizzard Settings or Menu code.
+--   CharSettings.ROWS        the rows in order: { kind = "section"|"stepper"|"check"|"cycle"|"profile"|"dropdown"|"edit"|"ignored"|
+--                            "buttons", label, key? (prefs key; with char = true an ns.Char() key), source? (prefs.src kind; a
+--                            check row is on unless that source is Never), weights? (the "profile" row, Stat weights: the
+--                            current spec's ns.StatWeights choice), options? (a list, or fn() -> list), text? (a profile or
+--                            dropdown row's words for its values, a table or fn(v) -> string; others show as they are),
 --                            min?, max?, default?, value?(v) -> text, help? (text, or fn(data) -> text) }.
---                            The edit row ("Edit weights") opens the weights editor in the same list.
+--                            The edit row ("Edit weights") opens the weights editor in the same list. A dropdown row is a
+--                            profile row shown as a dropdown: a click (pad A) opens one shared popup of its options, the
+--                            active one ticked; pad left/right step it like a profile row.
 --   CharSettings.Build(host, actions)  fills host with the list; actions = { help(owner, label, text) }.
 --   CharSettings.Rows(ignored, open)  pure: ROWS, and under the "ignored" row while open one { kind = "restore", itemID }
 --                            per hidden item (lowest id first) and a { kind = "restoreAll" } row.
@@ -26,12 +29,12 @@ ns.CharSettings = CharSettings
 
 local NONE = {}
 local HEIGHT = {
-	section = 28, stepper = 30, check = 30, cycle = 26, profile = 26, edit = 30, buttons = 34, editButtons = 34, ignored = 30, restore = 26, restoreAll = 30,
+	section = 28, stepper = 30, check = 30, cycle = 26, profile = 26, dropdown = 30, edit = 30, buttons = 34, editButtons = 34, ignored = 30, restore = 26, restoreAll = 30,
 	weight = 26, weightButtons = 34, confirmDelete = 34,
 }
 local CYCLE = { "prefer", "normal", "avoid", "never" }
--- A profile row (Stat weights, arrow corner and size) is a cycle over its own options.
-local CYCLES = { cycle = true, profile = true }
+-- A profile row (Stat weights, arrow corner and size) and a dropdown row are a cycle over their own options.
+local CYCLES = { cycle = true, profile = true, dropdown = true }
 local CYCLE_TEXT = { prefer = "Prefer", normal = "Normal", avoid = "Avoid", never = "Never" }
 local CYCLE_COLOR = { prefer = "GREEN_FONT_COLOR", normal = "HIGHLIGHT_FONT_COLOR", avoid = "ORANGE_FONT_COLOR", never = "RED_FONT_COLOR" }
 local BAND = { Easy = "GREEN_FONT_COLOR", Moderate = "YELLOW_FONT_COLOR", Hard = "RED_FONT_COLOR" }
@@ -69,6 +72,36 @@ local WEIGHTS_ROW = {
 	help = "Which stat values score your gear for this spec. Default follows your level; a profile of your own keeps its numbers at every level. Each spec remembers its choice.",
 }
 
+local function player()
+	local _, class = UnitClass("player")
+	return class, ns.Spec.Current()
+end
+
+local function specOptions()
+	local class, current = player()
+	local out = { "none" }
+	for _, key in ipairs(ns.Spec.List(class)) do if key ~= current then out[#out + 1] = key end end
+	return out
+end
+
+local function specText(v)
+	local spec = (ns.Weights[player()] or NONE)[v]
+	return v == "none" and "Off" or spec and spec.label or v
+end
+
+local function setOptions()
+	local out = { "auto", "owned" }
+	for _, set in ipairs(ns.OffSpec and ns.OffSpec.Sets() or NONE) do out[#out + 1] = set.id end
+	return out
+end
+
+-- A set that is gone scores with the best you own, as OffSpec.Baseline does.
+local function setText(v)
+	if v == "auto" then return "Auto (set by name)" end
+	for _, set in ipairs(ns.OffSpec and ns.OffSpec.Sets() or NONE) do if set.id == v then return set.name end end
+	return "Best you own"
+end
+
 local ROWS = {
 	{ kind = "section", label = "General" },
 	{ kind = "stepper", label = "Upgrades per slot", key = "perSlot", min = 1, max = 10, default = 3, help = "How many upgrades each slot lists." },
@@ -80,6 +113,14 @@ local ROWS = {
 	WEIGHTS_ROW,
 	{ kind = "edit", label = "Edit weights", help = "Shows what each stat is worth for your spec. Profiles of your own can be changed, imported and exported (Pawn scale strings)." },
 	{ kind = "check", label = "Tooltip lines", key = "tooltip", default = true, help = "Adds the upgrade line to item tooltips." },
+	{
+		kind = "dropdown", label = "Off-spec on tooltips", char = true, key = "offspec", default = "none", options = specOptions, text = specText,
+		help = "Adds a second line for this spec to item tooltips, compared with its gear set or the best you own. Off by default.",
+	},
+	{
+		kind = "dropdown", label = "Compare off-spec with", char = true, key = "offspecSet", default = "auto", options = setOptions, text = setText,
+		help = "Auto uses an Equipment Manager set whose name has the spec in it (e.g. Resto), else the best items you own.",
+	},
 	{ kind = "check", label = "Level marks on Character slots", key = "slotBehind", help = "Shows how many levels behind a worn item is, on the Character window slots." },
 	{ kind = "check", label = "Upgrade arrows", key = "arrows", default = true, help = "Green arrows on upgrades in bags, bank, vendors, quest rewards and the loot window." },
 	{
@@ -153,6 +194,7 @@ end
 local function get(data)
 	local prefs = ns.db.prefs
 	if data.weights then return ns.StatWeights.Using(ns.Spec.Current()) end
+	if data.char then return (ns.Char() or NONE)[data.key] or data.default end
 	if data.source then
 		local v = (prefs.src or NONE)[data.source] or ((ns.DEFAULT_PREFS or NONE).src or NONE)[data.source]
 		if data.kind == "check" then return (v or "never") ~= "never" end
@@ -176,7 +218,10 @@ local function set(data, v)
 		return
 	end
 	local prefs = ns.db.prefs
-	if data.source then
+	if data.char then
+		local char = ns.Char()
+		if char then char[data.key] = v end
+	elseif data.source then
 		prefs.src[data.source] = data.kind == "check" and (v and "normal" or "never") or v
 	else
 		prefs[data.key] = v
@@ -210,11 +255,6 @@ function CharSettings.Back()
 	editing, confirming = false, false
 	refill(true)
 	return true
-end
-
-local function player()
-	local _, class = UnitClass("player")
-	return class, ns.Spec.Current()
 end
 
 -- New (custom) or Copy to new profile (Default): the numbers shown now, as a new profile selected for this spec.
@@ -343,7 +383,12 @@ local function openPopup(mode)
 	if export then popup.edit:HighlightText() end
 end
 
-ns.On("EG_COMBAT_START", function() if popup then popup:Hide() end end)
+local drop
+
+ns.On("EG_COMBAT_START", function()
+	if popup then popup:Hide() end
+	if drop then drop:Hide() end
+end)
 
 local function toggleIgnored()
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
@@ -396,10 +441,18 @@ local function leave(self) if GameTooltip:IsOwned(self) then GameTooltip:Hide() 
 
 local init
 
+local function optionsOf(data) return type(data.options) == "function" and data.options() or data.options or CYCLE end
+
+local function valueText(data, v)
+	local text = data.text
+	if type(text) == "function" then return text(v) end
+	return text and text[v] or CYCLE_TEXT[v] or v
+end
+
 function CharSettings.PadStep(data, v, dir)
 	if not CYCLES[data.kind] then return math.max(data.min, math.min(data.max, v + dir)) end
 
-	local list = type(data.options) == "function" and data.options() or data.options or CYCLE
+	local list = optionsOf(data)
 	local at = data.options and 1 or 2
 	for i, name in ipairs(list) do if name == v then at = i end end
 	return list[(at - 1 + dir) % #list + 1]
@@ -439,6 +492,142 @@ end
 local function setArrow(b, enabled)
 	b:SetEnabled(enabled)
 	b.icon:SetAtlas(b.atlas .. (enabled and "" or "-disabled"), true)
+end
+
+---------------------------------------------------------------------------------------------------------------------
+-- Dropdown rows: the spec chip's look and popup (UI/CharPage.lua) on our own frames; Blizzard's Menu taints the gamepad
+-- binding stack. One popup serves every dropdown row, refilled from the row's options on each open.
+
+local STRATA = { "BACKGROUND", "LOW", "MEDIUM", "HIGH", "DIALOG", "FULLSCREEN", "FULLSCREEN_DIALOG", "TOOLTIP" }
+local function strataAbove(frame)
+	local current = frame:GetFrameStrata()
+	for i, name in ipairs(STRATA) do if name == current then return STRATA[math.min(i + 1, #STRATA)] end end
+	return "HIGH"
+end
+
+local function arrowState(button)
+	local atlas = (button:IsMouseOver() and "common-dropdown-a-button-hover") or (drop:IsShown() and drop.owner == button and "common-dropdown-a-button-open") or "common-dropdown-a-button"
+	button.arrow:SetAtlas(atlas, true)
+end
+
+local function pick(self)
+	local data = drop.data
+	drop:Hide()
+	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
+	set(data, self.value)
+	refill()
+end
+
+-- MenuVariants.CreateRadio: the empty radial on every row, the yellow tick over it on the active one.
+local function dropRow(i)
+	if drop.rows[i] then return drop.rows[i] end
+
+	local row = CreateFrame("Button", nil, drop)
+	row:SetHeight(20)
+	row:SetPoint("TOPLEFT", 8, -8 - (i - 1) * 20)
+	row:SetPoint("RIGHT", -8, 0)
+	local wash = row:CreateTexture(nil, "HIGHLIGHT")
+	wash:SetAllPoints()
+	wash:SetColorTexture(1, 1, 1, 0.1)
+	local radial = row:CreateTexture(nil, "ARTWORK")
+	radial:SetAtlas("common-dropdown-tickradial", true)
+	radial:SetPoint("LEFT", -3, 0)
+	row.tick = row:CreateTexture(nil, "OVERLAY")
+	row.tick:SetAtlas("common-dropdown-icon-radialtick-yellow", true)
+	row.tick:SetPoint("TOPLEFT", radial)
+	row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	row.text:SetPoint("LEFT", radial, "RIGHT", 1, 0)
+	row:SetScript("OnClick", pick)
+	drop.rows[i] = row
+	return row
+end
+
+local function buildDrop(host)
+	drop = CreateFrame("Frame", nil, host)
+	drop:Hide()
+	drop:EnableMouse(true)
+	-- MenuStyle1Mixin: common-dropdown-bg 10,3 outside the menu; the atlas carries its own slicing.
+	local bg = drop:CreateTexture(nil, "BACKGROUND")
+	bg:SetAtlas("common-dropdown-bg")
+	bg:SetPoint("TOPLEFT", -10, 3)
+	bg:SetPoint("BOTTOMRIGHT", 10, -3)
+	bg:SetAlpha(0.925)
+	drop.rows = {}
+	drop.layer = {
+		owner = drop,
+		modal = true,
+		nodes = function()
+			local out = {}
+			for _, row in ipairs(drop.rows) do if row:IsShown() then out[#out + 1] = { region = row, key = row.value } end end
+			return out
+		end,
+		keys = { PAD2 = function() drop:Hide() end },
+	}
+	drop:SetScript("OnHide", function() if drop.owner then arrowState(drop.owner) end end)
+end
+
+-- A second click on the open row's button closes the popup; a click on another row's moves it there.
+local function openDrop(button)
+	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
+	local was = drop:IsShown() and drop.owner
+	drop:Hide()
+	if was == button then return end
+
+	local data = button.row.data
+	local list, active = optionsOf(data), get(data)
+	drop.owner, drop.data = button, data
+	for i, value in ipairs(list) do
+		local row = dropRow(i)
+		row.value = value
+		row.text:SetText(valueText(data, value))
+		row.tick:SetShown(value == active)
+		row:Show()
+	end
+	for i = #list + 1, #drop.rows do drop.rows[i]:Hide() end
+	drop:ClearAllPoints()
+	drop:SetPoint("TOPLEFT", button, "BOTTOMLEFT", 0, -4)
+	drop:SetWidth(button:GetWidth())
+	drop:SetHeight(#list * 20 + 23)
+	drop:SetFrameStrata(strataAbove(drop:GetParent()))
+	drop:Show()
+	arrowState(button)
+	if ns.Pad then ns.Pad.Push(drop.layer) end
+end
+
+ns.On("GLOBAL_MOUSE_DOWN", function()
+	if not (drop and drop:IsShown()) or drop:IsMouseOver() or drop.owner:IsMouseOver() then return end
+
+	drop:Hide()
+end)
+
+-- WowStyle1DropdownTemplate's look on a plain button: textholder 8,7 / 8,9 outside, arrow at the right.
+local function makeDrop(row)
+	local b = CreateFrame("Button", nil, row)
+	b:SetSize(140, 25)
+	b:SetPoint("RIGHT", -16, 0)
+	b.row = row
+	local bg = b:CreateTexture(nil, "BACKGROUND")
+	bg:SetAtlas("common-dropdown-textholder")
+	bg:SetPoint("TOPLEFT", -8, 7)
+	bg:SetPoint("BOTTOMRIGHT", 8, -9)
+	b.arrow = b:CreateTexture(nil, "OVERLAY")
+	b.arrow:SetAtlas("common-dropdown-a-button", true)
+	b.arrow:SetPoint("RIGHT", 1, -3)
+	b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	b.text:SetPoint("LEFT", 8, -1)
+	b.text:SetPoint("RIGHT", b.arrow, "LEFT", 0, 2)
+	b.text:SetJustifyH("LEFT")
+	b.text:SetWordWrap(false)
+	b:SetScript("OnEnter", function(self)
+		arrowState(self)
+		enter(self)
+	end)
+	b:SetScript("OnLeave", function(self)
+		arrowState(self)
+		leave(self)
+	end)
+	b:SetScript("OnClick", openDrop)
+	return b
 end
 
 local function makeButton(row, label, help, onClick)
@@ -504,6 +693,7 @@ local function build(row)
 	row.value:SetPoint("RIGHT", row.next, "LEFT", 0, 0)
 	row.prev = makeArrow(row, -1)
 	row.prev:SetPoint("RIGHT", row.value, "LEFT", 0, 0)
+	row.drop = makeDrop(row)
 	row.check = CreateFrame("CheckButton", nil, row, "MinimalCheckboxArtTemplate")
 	row.check:SetSize(24, 24)
 	row.check:SetPoint("RIGHT", -8, 0)
@@ -564,6 +754,7 @@ init = function(row, data)
 	row.data = data
 	local kind = data.kind
 	local stepped = kind == "stepper" or CYCLES[kind]
+	local arrows = stepped and kind ~= "dropdown"
 	local weight, custom = kind == "weight", ns.StatWeights.Using(ns.Spec.Current()) ~= "default"
 	row.band:SetShown(kind == "section")
 	row.heading:SetShown(kind == "section")
@@ -602,9 +793,10 @@ init = function(row, data)
 		row.show:SetEnabled(n > 0)
 	end
 	if kind == "restore" then ns.CharPage.SetName(row.item, data.itemID, function() if row.data == data then init(row, data) end end) end
-	row.prev:SetShown(stepped)
-	row.next:SetShown(stepped)
-	row.value:SetShown(stepped)
+	row.prev:SetShown(arrows)
+	row.next:SetShown(arrows)
+	row.value:SetShown(arrows)
+	row.drop:SetShown(kind == "dropdown")
 	row.check:SetShown(kind == "check")
 	row.tour:SetShown(kind == "buttons")
 	row.defaults:SetShown(kind == "buttons" and ns.DEFAULT_PREFS ~= nil)
@@ -615,7 +807,8 @@ init = function(row, data)
 	if CYCLES[kind] then
 		setArrow(row.prev, true)
 		setArrow(row.next, true)
-		local text = data.text and data.text[v] or CYCLE_TEXT[v] or v
+		local text = valueText(data, v)
+		row.drop.text:SetText(text)
 		return row.value:SetText(_G[not data.text and CYCLE_COLOR[v] or "HIGHLIGHT_FONT_COLOR"]:WrapTextInColorCode(text))
 	end
 	setArrow(row.prev, v > data.min)
@@ -626,10 +819,12 @@ end
 function CharSettings.Build(host, handlers)
 	actions = handlers
 	box = ns.CharPage.ScrollList(host, function(_, data) return HEIGHT[data.kind] end, function(factory) factory("Frame", init) end)
+	buildDrop(host)
 	host:SetScript("OnShow", function() refill() end)
 	host:SetScript("OnHide", function()
 		editing, confirming = false, false
 		if popup then popup:Hide() end
+		drop:Hide()
 	end)
 	refill()
 end
@@ -653,6 +848,8 @@ function CharSettings.PadNodes()
 		local key = data.label or data.itemID or kind
 		if kind == "stepper" then
 			add(row, key, nil, function(dir) padStep(row, dir) end).noSide = true
+		elseif kind == "dropdown" then
+			add(row.drop, key, nil, function(dir) padStep(row, dir) end)
 		elseif CYCLES[kind] then
 			add(row, key, function() padStep(row, 1) end, function(dir) padStep(row, dir) end)
 		elseif kind == "check" then

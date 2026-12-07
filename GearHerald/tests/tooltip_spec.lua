@@ -194,6 +194,35 @@ worn[5], rows = nil, {}
 t = enchanted({ id = 247, effect = agility, enchant = { n = "x", skill = 1 } })
 assert(#t == 1 and t[1].left == "About the same as equipped · Chest", "a bag item gets no enchant line")
 
+-- Off-spec line (env.off): after the main lines of a usable item, an off-spec upgrade or New in green with the off-spec's
+-- label on the right; nothing for a worse or same off-spec verdict, without env.off, on a worn item or a level-gated one.
+local function offLines(v, o, off)
+	local x = env(v, o)
+	x.off = function(link) assert(link == "item:1") return off end
+	return ns.Tooltip.Lines("item:1", x)
+end
+local resto = { canUse = true, gain = 14.6, slot = 5, upgrade = true, empty = false, label = "vs Resto", specLabel = "Restoration" }
+worn[5] = "item:other"
+t = offLines({ canUse = true, gain = -6.4, slot = 5 }, nil, resto)
+assert(#t == 2 and t[1].left == "-6% vs equipped · Chest" and t[2].left == "+15% upgrade · Chest · vs Resto", tostring(t[2] and t[2].left))
+assert(t[2].right == "Restoration" and t[2].color == "GREEN_FONT_COLOR")
+t = offLines({ canUse = true, gain = 1, slot = 2, empty = false }, { equipLoc = "INVTYPE_NECK" }, { canUse = true, gain = 40, slot = 2, upgrade = true, empty = true, label = "vs best you own", specLabel = "Restoration" })
+assert(#t == 2 and t[2].left == "New: fills your empty Neck slot · vs best you own" and t[2].right == "Restoration", tostring(t[2] and t[2].left))
+t = offLines({ canUse = true, reason = "spec" }, nil, resto)
+assert(#t == 1 and t[1].left == "+15% upgrade · Chest · vs Resto", "no main line (no slot for this spec): the off line alone")
+t = offLines({ canUse = true, gain = 11.5, slot = 5 }, nil, resto)
+assert(#t == 2 and t[1].left == "+12% upgrade · Chest" and t[2].left == "+15% upgrade · Chest · vs Resto")
+for _, off in ipairs({ { canUse = true, gain = 2, slot = 5, upgrade = false, empty = false, label = "vs Resto" }, { canUse = true, gain = -9, slot = 5, upgrade = false, empty = false, label = "vs Resto" }, { canUse = false, reason = "class" }, { canUse = true, reason = "slot" } }) do
+	assert(#offLines({ canUse = true, gain = 11.5, slot = 5 }, nil, off) == 1, "not an off-spec upgrade: no line")
+end
+assert(#offLines({ canUse = true, gain = 11.5, slot = 5 }, nil, nil) == 1, "off-spec off: no line")
+assert(#lines({ canUse = true, gain = 11.5, slot = 5 }) == 1, "no env.off: as before")
+assert(#offLines({ canUse = false, reason = "level", fromLevel = 24, upgrade = true, gain = 12.4, slot = 7 }, nil, resto) == 1, "level-gated: no off line")
+worn[5], rows = "item:1", { { gain = 23.6 } }
+t = offLines({ canUse = true, gain = 0 }, nil, resto)
+assert(#t == 1 and t[1].left:find("^Upgrades available"), "a worn item gets no off line")
+worn[5], rows = nil, {}
+
 ---------------------------------------------------------------------------------------------------------------------
 -- The hook, on the real engine: a rogue at level 20 with a worn chest and a few client items.
 

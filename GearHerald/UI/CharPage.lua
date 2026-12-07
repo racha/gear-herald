@@ -1307,14 +1307,50 @@ local function build()
 	end)
 end
 
+local function num(frame, method)
+	local v = frame[method](frame)
+	if not ns.Secret(v) and type(v) == "number" then return v end
+end
+
+-- The last shown native tab, then any shown frame chained under it in the same column (Talents Forever puts its tab
+-- there too), so ours goes under the lowest instead of on top of it. Returns the tab and whether another addon made it.
+-- ponytail: geometry sees tabs parented to CharacterFrame or its ModeTabs only; one parented to UIParent would need a UIParent child scan.
+local function lastSideTab()
+	local start
+	for _, tab in ipairs(CharacterFrame.ModeTabs and CharacterFrame.ModeTabs.Tabs or {}) do if tab:IsShown() then start = tab end end
+	if not start then
+		for i = 1, 6 do
+			local tab = _G["CharacterFrameModeTab" .. i]
+			if tab and tab:IsShown() then start = tab end
+		end
+	end
+	if not start then return end
+
+	local left, width, cur = num(start, "GetLeft"), num(start, "GetWidth"), start
+	if not (left and width) then return start, false end
+
+	for _ = 1, 10 do
+		local bottom, below = num(cur, "GetBottom")
+		if not bottom then break end
+
+		for _, parent in ipairs({ CharacterFrame, CharacterFrame.ModeTabs }) do
+			for _, f in ipairs(parent.GetChildren and { parent:GetChildren() } or {}) do
+				local l, t, w = num(f, "GetLeft"), num(f, "GetTop"), num(f, "GetWidth")
+				local fits = l and t and w and math.abs(l - left) <= 6 and t <= bottom + 1 and t >= bottom - 12 and math.abs(w - width) <= 10
+				if fits and f ~= button and f ~= cur and f:IsShown() then below = f end
+			end
+		end
+		if not below then break end
+
+		cur = below
+	end
+	return cur, cur ~= start
+end
+
 -- CharacterFrameModeTabs (Camelot/CharacterFrame.xml) stacks Tab1..Tab6 down the right edge; ours goes under the last
 -- shown one, with its size, 2 px gap (CharacterFrameMixin:UpdateTabLayout) and icon points copied at show time.
-local function onCharacterShow()
-	local last
-	for i = 1, 6 do
-		local tab = _G["CharacterFrameModeTab" .. i]
-		if tab and tab:IsShown() then last = tab end
-	end
+local function place()
+	local last = lastSideTab()
 	if not last then return ns.debug("charpage: no CharacterFrame mode tab shown") end
 
 	-- Sized the way the native tabs size themselves (SidePanelTabButtonMixin: the tab art's size, height minus its 5 px
@@ -1332,7 +1368,15 @@ local function onCharacterShow()
 	button:Show()
 	padTab()
 	local icon = last.Icon
-	ns.debug("charpage: tab %dx%d, last %dx%d, last icon %dx%d", button:GetWidth(), button:GetHeight(), last:GetWidth(), last:GetHeight(), icon and icon:GetWidth() or 0, icon and icon:GetHeight() or 0)
+	ns.debug("charpage: tab %dx%d under %s, last %dx%d, last icon %dx%d", button:GetWidth(), button:GetHeight(), last:GetName() or "other addon tab", last:GetWidth(), last:GetHeight(), icon and icon:GetWidth() or 0, icon and icon:GetHeight() or 0)
+	return true
+end
+
+local function onCharacterShow()
+	if not place() then return end
+
+	-- Other addons may chain their tab in their own OnShow, after ours; place again once they have.
+	C_Timer.After(0, guard("place", function() if CharacterFrame:IsShown() then place() end end))
 	if not pendingOpen then return end
 
 	pendingOpen = false

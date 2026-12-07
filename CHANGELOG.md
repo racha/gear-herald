@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0-beta.1 — 2026-12-07
+
+### New
+
+- **Off-spec on tooltips** (Settings, off by default): a second tooltip line for another spec, compared with its Equipment Manager set or the best gear you own.
+
+### Fixes
+
+- **The Gear Herald tab no longer covers another addon's tab** on the Character window, such as Talents Forever's. It now goes under the last one.
+
 ## 1.1.0 — 2026-12-04
 
 ### New

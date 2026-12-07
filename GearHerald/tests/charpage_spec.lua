@@ -197,10 +197,28 @@ SW.Create("Mine", { str = 1 })
 SW.Create("Alt", { str = 2 })
 assert(table.concat(weightsRow.options(), ",") == "default,Alt,Mine", table.concat(weightsRow.options(), ","))
 assert(PadStep(weightsRow, "default", 1) == "Alt" and PadStep(weightsRow, "Mine", 1) == "default" and PadStep(weightsRow, "default", -1) == "Mine")
--- Level marks on Character slots: a check row after Tooltip lines, off by default.
+-- Off-spec: two dropdown rows on ns.Char() right after Tooltip lines. The spec list is Off plus the class's specs but the
+-- current one (arms); the set list Auto, Best you own and each OffSpec.Sets() id; the text functions name each value.
+local tipAt
+for i, r in ipairs(rows) do if r.key == "tooltip" then tipAt = i end end
+local offRow, setRow = rows[tipAt + 1], rows[tipAt + 2]
+assert(offRow.kind == "dropdown" and offRow.char and offRow.key == "offspec" and offRow.default == "none" and offRow.label == "Off-spec on tooltips")
+assert(offRow.help == "Adds a second line for this spec to item tooltips, compared with its gear set or the best you own. Off by default.")
+assert(setRow.kind == "dropdown" and setRow.char and setRow.key == "offspecSet" and setRow.default == "auto" and setRow.label == "Compare off-spec with")
+assert(setRow.help == "Auto uses an Equipment Manager set whose name has the spec in it (e.g. Resto), else the best items you own.")
+assert(table.concat(offRow.options(), ",") == "none,fury,prot", table.concat(offRow.options(), ","))
+assert(offRow.text("none") == "Off" and offRow.text("prot") == "Protection" and offRow.text("fury") == "Fury")
+assert(table.concat(setRow.options(), ",") == "auto,owned", "no OffSpec: no sets")
+W.ns.OffSpec = { Sets = function() return { { id = 4, name = "Tank" }, { id = 0, name = "Arms" } } end }
+assert(table.concat(setRow.options(), ",") == "auto,owned,4,0", table.concat(setRow.options(), ","))
+assert(setRow.text("auto") == "Auto (set by name)" and setRow.text("owned") == "Best you own" and setRow.text(4) == "Tank" and setRow.text(0) == "Arms")
+assert(setRow.text(9) == "Best you own", "a deleted set scores with the best you own")
+assert(PadStep(offRow, "none", 1) == "fury" and PadStep(offRow, "none", -1) == "prot" and PadStep(setRow, 0, 1) == "auto" and PadStep(setRow, "auto", -1) == 0)
+W.ns.OffSpec = nil
+-- Level marks on Character slots: a check row after the off-spec rows, off by default.
 local marks
 for i, r in ipairs(rows) do if r.key == "slotBehind" then marks = i end end
-assert(rows[marks - 1].key == "tooltip" and rows[marks].kind == "check" and rows[marks].label == "Level marks on Character slots" and W.ns.DEFAULT_PREFS.slotBehind == false)
+assert(rows[marks - 1] == setRow and rows[marks].kind == "check" and rows[marks].label == "Level marks on Character slots" and W.ns.DEFAULT_PREFS.slotBehind == false)
 assert(rows[marks].help == "Shows how many levels behind a worn item is, on the Character window slots.")
 -- The editor: title with the spec, the profile row, one weight row per stat, then the profile buttons and Delete/Back.
 W.class = "PALADIN"
@@ -280,6 +298,7 @@ function WorldMapFrame:HookScript(name, fn) self.scripts[name] = fn end
 -- RightPaneHost's divider art sits at an absolute 505 (CharacterFrame.xml).
 local divider = mock()
 divider:SetFrameLevel(505)
+function CharacterFrame:GetChildren() end
 function CharacterFrame.LeftPaneHost:GetChildren() end
 function CharacterFrame.RightPaneHost:GetChildren() return divider end
 -- Blizzard frames the pad fades: alpha kept, HookScript recorded as the script.
@@ -467,6 +486,54 @@ survivalCheck:SetChecked(false)
 click(survivalCheck)
 assert(ns.db.prefs.solo == false and prefsFired == 2, "click again: off")
 
+-- The off-spec dropdown: the char row reads and writes ns.Char(); the button shows the text function's words. A click
+-- opens the one popup with every option and the active one ticked; picking writes ns.Char(), fires EG_PREFS_CHANGED and
+-- closes it. A second click on the button, or a click elsewhere, closes it. Its pad node is the button; left/right step it.
+local offData, offRowFrame, offInit, settingsBox
+for _, r in ipairs(ns.CharSettings.ROWS) do if r.key == "offspec" then offData = r end end
+for _, box in ipairs(boxes) do
+	local frame = mock()
+	local function initOff() box.view.factory(function(_, init) init(frame, offData) end, offData) end
+	if pcall(initOff) and frame.drop then offRowFrame, offInit, settingsBox = frame, initOff, box end
+end
+local dropButton = offRowFrame.drop
+function dropButton.text:SetText(text) self.value = text end
+local dropPopup
+for _, f in ipairs(made) do if f.parent == settingsView and rawget(f, "rows") then dropPopup = f end end
+function dropPopup:GetParent() return settingsView end
+assert(ns.Char().offspec == "none", "off by default")
+offInit()
+assert(dropButton:IsShown() and not offRowFrame.prev:IsShown() and not offRowFrame.value:IsShown() and dropButton.text.value == "Off", "a dropdown, not arrows")
+local function values()
+	local out = {}
+	for _, r in ipairs(dropPopup.rows) do if r:IsShown() then out[#out + 1] = r.value .. (r.tick:IsShown() and "*" or "") end end
+	return table.concat(out, ",")
+end
+click(dropButton)
+assert(dropPopup:IsShown() and values() == "none*,fury,prot", values())
+prefsFired = 0
+click(dropPopup.rows[3])
+assert(ns.Char().offspec == "prot" and prefsFired == 1 and not dropPopup:IsShown(), "picked: written per character, prefs fired, closed")
+assert(ns.db.prefs.offspec == nil, "never a prefs key")
+offInit()
+assert(dropButton.text.value == "Protection")
+click(dropButton)
+assert(values() == "none,fury,prot*", values())
+click(dropButton)
+assert(not dropPopup:IsShown(), "second click closes")
+click(dropButton)
+ns.Fire("GLOBAL_MOUSE_DOWN")
+assert(not dropPopup:IsShown(), "a click elsewhere closes")
+local nodes
+function settingsBox:ForEachFrame(fn) fn(offRowFrame, offData) end
+nodes = ns.CharSettings.PadNodes()
+assert(#nodes == 1 and nodes[1].region == dropButton and nodes[1].select == nil and nodes[1].onDir, "pad: the button, A clicks it")
+function offRowFrame.next:IsEnabled() return true end
+nodes[1].onDir(1)
+assert(ns.Char().offspec == "none" and prefsFired == 2, "pad right wraps to Off")
+function settingsBox:ForEachFrame() end
+offRowFrame.next.IsEnabled = nil
+
 -- The ignore confirm box closes with the page, so it never comes back with the next C.
 local confirmBox = ns.CharDetail.Confirm()
 confirmBox:Show()
@@ -585,6 +652,29 @@ for i = 1, 6 do
 	tabs[i].GetID = function() return i end
 end
 CharacterFrame.ModeTabs.Tabs = tabs
+
+-- Another addon's side tab (Talents Forever) chained 2 px under Tab6, a child of CharacterFrame: ours goes under it, on
+-- the show and on the next-frame pass alike; without it, under Tab6; a shown frame 100 px to the left is not in the column.
+local function geo(f, left, y)
+	f.GetLeft, f.GetTop, f.GetBottom, f.GetWidth = function() return left end, function() return y end, function() return y - 40 end, function() return 40 end
+	f.Icon = mock()
+	return f
+end
+for i, t in ipairs(tabs) do geo(t, 100, 500 - (i - 1) * 42) end
+local foreign, far, anchors = geo(mock(), 100, tabs[6]:GetBottom() - 2), geo(mock(), 0, tabs[6]:GetBottom() - 2), {}
+function tab:SetPoint(point, rel) if point == "TOPLEFT" then anchors[#anchors + 1] = rel end end
+local function anchoredWith(a, b)
+	function CharacterFrame:GetChildren() return a, b end
+	anchors = {}
+	CharacterFrame:Hide()
+	CharacterFrame:Show()
+	return #anchors == 2 and anchors[1] == anchors[2] and anchors[1]
+end
+assert(anchoredWith(tab, foreign) == foreign, "under the other addon's tab, on both passes")
+assert(anchoredWith(tab) == tabs[6], "no other tab: under Tab6")
+assert(anchoredWith(tab, far) == tabs[6], "a frame far to the left is not in the column")
+function CharacterFrame:GetChildren() end
+
 local function top() return stack[#stack] end
 
 -- Gamepad UI off: no glyph, no layer, nothing faded.

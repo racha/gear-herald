@@ -24,6 +24,7 @@ Data\Confidence.lua
 Weights.lua
 Spec.lua
 Score.lua
+OffSpec.lua
 Effort.lua
 Suggest.lua
 Enchant.lua
