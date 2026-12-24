@@ -175,6 +175,30 @@ assert(OffSpec.State() ~= st and OffSpec.State().worn[5].itemID == 13, "EG_BAGS_
 table.remove(bag)
 W.fire("BAG_UPDATE_DELAYED")
 
+-- Best owned skips what the character's professions do not allow (item 13 needs Engineering 185).
+ns.Items[13] = { skill = { 202, 185 } }
+bag[#bag + 1] = "item:13"
+W.fire("BAG_UPDATE_DELAYED")
+assert(OffSpec.State().worn[5].itemID == 11, "no Engineering: not the baseline")
+C_SkillInfo = { GetSkillLineInfoByID = function(id) return id == 202 and { rank = 185 } or nil end }
+W.fire("SKILL_LINES_CHANGED")
+assert(OffSpec.State().worn[5].itemID == 13, "Engineering 185")
+ns.Items[13] = nil
+table.remove(bag)
+W.fire("BAG_UPDATE_DELAYED")
+
+-- The hit total is the baseline's: 60 live = 40 on the worn chest (10) + 20 from elsewhere; the off-spec's chest (11) has 5.
+local statsOf, HIT = C_Item.GetItemStats, { ["item:10"] = 40, ["item:11"] = 5 }
+C_Item.GetItemStats = function(link)
+	local stats = statsOf(link)
+	stats.ITEM_MOD_HIT_RATING_SHORT = HIT[link]
+	return stats
+end
+GetCombatRating = function(index) return (index == 6 or index == 8) and 60 or 0 end
+choose("resto", "owned")
+assert(OffSpec.State().worn[5].itemID == 11 and OffSpec.State().totals.hit == 25, OffSpec.State().totals.hit)
+GetCombatRating, C_Item.GetItemStats = nil, statsOf
+
 -- 7: no C_EquipmentSet (nor the location helper): no sets, the best you own, no error even with a set id chosen.
 C_EquipmentSet, EquipmentManager_GetLocationData = nil, nil
 choose("resto", 7)

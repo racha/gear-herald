@@ -100,6 +100,7 @@ local function frame()
 	f = setmetatable({ scripts = {}, shown = false }, { __index = function(_, k)
 		if not k:match("^%u") then return nil end
 		if k == "GetFontString" then return frame end
+		if k == "MoneyDisplay" then return frame() end
 		if k:match("^Get") then return function() return 10 end end
 		if k:match("^Is") then return function() return false end end
 		return function() end
@@ -144,7 +145,7 @@ assert(changed == 1, "EG_PAD_CHANGED on the Gamepad UI CVar")
 -- The AH Upgrades page open while the Gamepad UI was off gets its layer when it is turned on, and loses it when turned off.
 local STUBS = {
 	"AuctionHouseFrame", "SOUNDKIT", "PlaySound", "PanelTemplates_SelectTab", "PanelTemplates_DeselectTab", "CreateScrollBoxListLinearView",
-	"ScrollUtil", "NineSliceUtil", "hooksecurefunc", "GameTooltip", "C_AuctionHouse",
+	"ScrollUtil", "NineSliceUtil", "hooksecurefunc", "GameTooltip", "C_AuctionHouse", "CreateDataProvider", "ScrollBoxConstants",
 }
 local stubbed = {}
 for _, name in ipairs(STUBS) do stubbed[name] = _G[name] end
@@ -154,12 +155,42 @@ AuctionHouseFrame.Tabs = {}
 function AuctionHouseFrame.IsShown() return true end
 PlaySound, PanelTemplates_SelectTab, PanelTemplates_DeselectTab, hooksecurefunc = function() end, function() end, function() end, function() end
 CreateScrollBoxListLinearView, ScrollUtil, NineSliceUtil, C_AuctionHouse = frame, frame(), frame(), {}
+local ahView = frame()
+function ahView.SetElementInitializer(_, _, fn) ahView.init = fn end
+function CreateScrollBoxListLinearView() return ahView end
 style = "0"
 assert(loadfile(here .. "/../UI/AHTab.lua"))("GearHerald", W.ns)
 W.fire("AUCTION_HOUSE_SHOW")
 local ahPage
 for _, f in ipairs(frames) do if f.scan and f.box then ahPage = f end end
 assert(ahPage, "AH page built")
+-- With a Blizzard tab up it is the opener (R3 on our tab) that comes and goes, once, with its glyph.
+local presses = 0
+local function toggle(v)
+	style = v
+	W.fire("CVAR_UPDATE", "InputDeviceInterfaceStyle")
+end
+AuctionHouseFrame.Tabs[1] = frame()
+AuctionHouseFrame.Tabs[1]:Show()
+W.fire("AUCTION_HOUSE_SHOW")
+local ahTab
+for _, f in ipairs(frames) do if rawget(f, "padGlyph") then ahTab = f end end
+assert(Pad.Top() == nil, "Blizzard tab, Gamepad UI off: no layer")
+local Glyph = Pad.Glyph
+Pad.Glyph = function(texture, key) if texture == ahTab.padGlyph and key == "PADRSTICK" then presses = presses + 1 end end
+toggle("1")
+assert(Pad.Top() and Pad.Top().owner == ahTab and Pad.Top().keys.PADRSTICK and presses == 1, "turned on with a Blizzard tab up: R3 works, glyph shown")
+toggle("1")
+Pad.Pop(Pad.Top())
+assert(Pad.Top() == nil, "never stacked twice")
+toggle("1")
+toggle("0")
+assert(Pad.Top() == nil, "turned off with a Blizzard tab up: the layer goes")
+W.fire("AUCTION_HOUSE_CLOSED")
+toggle("1")
+assert(Pad.Top() == nil, "AH closed: no layer")
+toggle("0")
+Pad.Glyph = Glyph
 ahPage:Show()
 assert(Pad.Top() == nil, "Gamepad UI off: no layer")
 style = "1"
@@ -168,5 +199,60 @@ assert(Pad.Top() and Pad.Top().owner == ahPage, "turned on: the page layer")
 style = "0"
 W.fire("CVAR_UPDATE", "InputDeviceInterfaceStyle")
 assert(Pad.Top() == nil, "turned off: the layer goes")
+
+-- The page open: gear, bags, spec and settings changes rebuild it, once a frame; hidden, not at all. One row is selected,
+-- by item and slot.
+local builds, queue, After, initRow = 0, {}, C_Timer.After, ahView.init
+local ringA, ringB = { itemID = 5, slot = 11, rl = 1, gain = 9, price = 1, group = "Finger" }, { itemID = 5, slot = 12, rl = 1, gain = 7, price = 1, group = "Finger" }
+W.ns.AH.Rows = function()
+	builds = builds + 1
+	return { ringA, ringB }
+end
+W.ns.Suggest.Context = function() return {} end
+CreateDataProvider, ScrollBoxConstants = function(list) return list end, {}
+C_Timer.After = function(_, fn) queue[#queue + 1] = fn end
+local function nextFrame()
+	local run = queue
+	queue = {}
+	for _, fn in ipairs(run) do fn() end
+end
+function ahPage.IsShown() return true end
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_BAGS_CHANGED", "EG_SPEC_CHANGED", "EG_PREFS_CHANGED", "PLAYER_LEVEL_UP", "EG_BANK_CHANGED", "SKILL_LINES_CHANGED" }) do
+	builds = 0
+	W.ns.Fire(event)
+	W.ns.Fire(event)
+	assert(builds == 0, event .. ": not in the same frame")
+	nextFrame()
+	assert(builds == 1, event .. ": one rebuild, got " .. builds)
+end
+-- Loaded items rebuild it; a load that only failed does not, or the rebuild's own ask would go round without end.
+builds = 0
+W.fire("ITEM_DATA_LOAD_RESULT", 9, true)
+W.ns.Fire("EG_ITEMS_LOADED")
+nextFrame()
+assert(builds == 1, "an item landed: rebuilt")
+W.fire("ITEM_DATA_LOAD_RESULT", 9, false)
+W.ns.Fire("EG_ITEMS_LOADED")
+nextFrame()
+assert(builds == 1, "a failed load: not rebuilt")
+function ahPage.IsShown() return false end
+W.ns.Fire("EG_BAGS_CHANGED")
+nextFrame()
+assert(builds == 1, "hidden: none")
+function ahPage.IsShown() return true end
+GREEN_FONT_COLOR, C_Item.GetItemIconByID = GREEN_FONT_COLOR or frame(), function() return 1 end
+local rowA, rowB = frame(), frame()
+initRow(rowA, ringA)
+initRow(rowB, ringB)
+W.ns.ItemClick = function() return false end
+local function lit(row)
+	local on
+	row.selected.SetShown = function(_, v) on = v end
+	initRow(row, row.data)
+	return on
+end
+rowB.scripts.OnClick(rowB)
+assert(lit(rowB) == true and lit(rowA) == false, "the clicked slot's row alone")
+C_Timer.After = After
 for _, name in ipairs(STUBS) do _G[name] = stubbed[name] end
 CreateFrame, UIParent, style = savedFrame, savedParent, "0"

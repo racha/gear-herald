@@ -6,7 +6,8 @@
 --   OffSpec.Baseline(key)  equipped ({ [slot] = Score.FromLink entry }), label: ns.Char().offspecSet's set when it exists,
 --                          on "auto" the first set whose name holds the spec's label or key (any case), "vs <set name>";
 --                          else the best items worn, carried or banked, "vs best you own".
---   OffSpec.State()        Score.Build for the off-spec at the player's level on that baseline, and its label; cached.
+--   OffSpec.State()        Score.Build for the off-spec at the player's level on that baseline, and its label; cached. Its
+--                          capped ratings are the live ones with the worn gear's share swapped for the baseline's.
 --   OffSpec.ForLink(link)  Score.Judge of the link against State() plus .label and .specLabel; nil without a key or state.
 --                          Cached per link (a partly loaded item is not), cleared with the state on gear, spec, level,
 --                          ratings, prefs, weights, skills, loaded items, bags, bank and equipment set changes.
@@ -106,7 +107,7 @@ local function fits(entry, slot, st)
 	local invType = entry.slot
 	if slot == 17 and (invType == ONE_HAND or invType == OFF_WEAPON) and not st.dw then return false end
 	for _, s in ipairs(Score.SlotsFor(invType, st.class) or NONE) do
-		if s == slot then return Score.Fits(invType, slot, st.spec) end
+		if s == slot then return Score.Fits(invType, slot, st.spec, st.dw) end
 	end
 	return false
 end
@@ -128,7 +129,7 @@ local function bestOwned(st)
 	local Suggest, pool = ns.Suggest, {}
 	local ignored = Suggest.Ignored()
 	local function add(entry)
-		if Score.CanUse(entry, st.class, st.level) and not ignored[entry.itemID] then pool[#pool + 1] = entry end
+		if Score.CanUse(entry, st.class, st.level, st.skills) and not ignored[entry.itemID] then pool[#pool + 1] = entry end
 	end
 	for slot = 1, 19 do if st.worn[slot] then add(st.worn[slot]) end end
 	for _, entry in ipairs(Suggest.Bags()) do add(entry) end
@@ -159,6 +160,24 @@ function OffSpec.Baseline(key)
 	return tmp and bestOwned(tmp) or {}, "vs best you own"
 end
 
+-- The rating key the items and their enchants give.
+local function gearRating(equipped, key)
+	local sum = 0
+	for _, entry in pairs(equipped) do
+		local enchant = ns.Enchant and ns.Enchants and ns.Enchants[ns.Enchant.Of(entry.link)] or NONE
+		sum = sum + ((entry.stats or NONE)[key] or 0) + ((enchant.stats or NONE)[key] or 0)
+	end
+	return sum
+end
+
+-- ponytail: a worn set bonus and the current spec's hit talents stay in: the client does not split its rating.
+local function totalsOn(equipped, spec, level)
+	local _, totals = Score.Caps(spec, level)
+	local worn = Score.Equipped()
+	for key, live in pairs(totals) do totals[key] = math.max(0, live - gearRating(worn, key)) + gearRating(equipped, key) end
+	return totals
+end
+
 local state, label, verdicts, count = nil, nil, {}, 0
 
 local function reset() state, label, verdicts, count = nil, nil, {}, 0 end
@@ -173,7 +192,7 @@ function OffSpec.State()
 	if not (key and class) then return nil end
 
 	local equipped, text = OffSpec.Baseline(key)
-	state = Score.Build({ class = class, level = level, spec = key, solo = ns.db and ns.db.prefs.solo, equipped = equipped })
+	state = Score.Build({ class = class, level = level, spec = key, solo = ns.db and ns.db.prefs.solo, equipped = equipped, totals = totalsOn(equipped, ns.Weights[class][key], level) })
 	label = text
 	return state, label
 end

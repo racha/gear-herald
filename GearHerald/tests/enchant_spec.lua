@@ -62,7 +62,7 @@ assert(b and b.id == 805 and math.abs(b.value - Score.Value({ stats = {}, dps = 
 
 -- The current enchant: the best already = nothing; a better one = the gain over it; unknown or a proc = no suggestion.
 assert(best(9, 23, with(BRACER, "item:1:247")) == nil, "already Minor Agility")
-b = best(9, 60, with(BRACER, "item:1:247"))
+b, st = best(9, 60, with(BRACER, "item:1:247"))
 assert(b and b.id == 1887 and b.current == 247 and math.abs(b.gain - (b.value - Score.Value({ stats = { agi = 3 } }, st, 9))) < 1e-9, "over Minor Agility")
 assert(best(9, 60, with(BRACER, "item:1:9999")) == nil, "unknown current enchant")
 assert(best(16, 60, with(sword, "item:5:1900")) == nil, "Crusader: not valued, not replaced")
@@ -79,6 +79,14 @@ b = hands({ hit = s23.caps.hit[1][1] })
 assert(b and b.id == 15, "at the cap: the armor kit, not the hit enchant")
 b = hands({ hit = s23.caps.hit[1][1] - 20 })
 assert(b and b.id == 3001 and b.value > 0, "under the cap: the hit counts")
+
+-- The current hit enchant is part of the capped total: without it the hit counts again, so the kit is no improvement.
+gloves.link = "item:6:3001"
+local over, capState = hands({ hit = s23.caps.hit[1][1] })
+assert(over == nil, "at the cap through the current enchant: keep it")
+assert(capState.totals.hit == s23.caps.hit[1][1], "the shared totals are untouched")
+b = hands({ hit = s23.caps.hit[1][1] + 10 })
+assert(b and b.id == 15 and b.current == 3001 and b.gain == b.value, "past the cap without it: the kit")
 
 -- Nothing worn: nil. Only the default call (the player's own ctx and state) is cached, until an event clears it.
 assert(best(9, 60, nil) == nil)

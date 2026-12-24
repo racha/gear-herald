@@ -38,6 +38,8 @@
 --                            min(60, max(level, row.rl)) floored to 30/40/50/60, none under 30) and AI-estimated effects
 --                            under a tenth of the value.
 --   CharDetail.GAIN_HELP     the gain line's hover text.
+--   CharDetail.GainLine(row, why, worn)  "+12% over <worn>", "New: ..." for an empty slot, or for an unrolled random suffix
+--                            "+12% on average over <worn>" and under it, grey, the range by roll (Tooltip.ByRoll).
 --   CharDetail.Build(panel, onBack, onIgnore) -> frame   once; Back calls onBack (collapsed frame only); the Ignore
 --                            button hides the item (Suggest.Ignore), says so in chat, then calls onIgnore(itemID).
 --   CharDetail.Place(host, compact)   inside RightPaneHost's side-pane insets, or over the list area with Back.
@@ -1022,17 +1024,27 @@ end
 
 local hovering = false
 
--- Get Item / Tracking (hover: Untrack) for the spec the page shows; hidden without the tracker store.
+-- Get Item / Tracking (hover: Untrack) for the spec the page shows; hidden without the tracker store, and for an item
+-- in the bags or bank unless it is tracked.
 local function updateGet()
-	local show = getButton and ns.Track and current
 	if not getButton then return end
 
+	local tracked = current and ns.Track and ns.Track.Has(current.itemID)
+	local t = current and (current.src or NONE).t
+	local show = current and ns.Track and (tracked or not (t == "bag" or t == "bank"))
 	getButton:SetShown(not not show)
 	if not show then return end
 
 	local text = "Get Item"
-	if ns.Track.Has(current.itemID) then text = hovering and "Untrack" or "|A:ui-questtracker-tracker-check:14:14|a Tracking" end
+	if tracked then text = hovering and "Untrack" or "|A:ui-questtracker-tracker-check:14:14|a Tracking" end
 	getButton:SetText(text)
+end
+
+-- The layout leaves room for the button, so it runs again when the button comes or goes.
+local function refreshGet()
+	local was = getButton:IsShown()
+	updateGet()
+	if getButton:IsShown() ~= was then CharDetail.Show(current) end
 end
 
 local function getTip()
@@ -1050,8 +1062,8 @@ local function getClick()
 	elseif ns.Track.Add(current) then
 		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
 	end
-	updateGet()
-	if hovering then showTip(getButton, getTip()) end
+	refreshGet()
+	if hovering and getButton:IsShown() then showTip(getButton, getTip()) end
 end
 
 local function itemLabel(id)
@@ -1231,7 +1243,7 @@ function CharDetail.Build(panel, onBack, onIgnore)
 	subtitle = newText("ARTWORK", "GameFontHighlightSmall", "CENTER", 1)
 	divider = content:CreateTexture(nil, "ARTWORK")
 	divider:SetAtlas("UI-Character-Info-ScrollLine", true)
-	gain = newText("ARTWORK", "GameFontHighlight", "CENTER", 2)
+	gain = newText("ARTWORK", "GameFontHighlight", "CENTER", 3)
 	whyLabel = newText("ARTWORK", "GameFontNormal", "LEFT", 1)
 	whyLabel:SetText("Why it's better")
 	gainHover = CreateFrame("Frame", nil, content)
@@ -1300,8 +1312,10 @@ end
 -- Right pane: SkillsFrame's side-pane insets, a 195 column. Collapsed frame: the list area, Back on top, a 300 column.
 function CharDetail.Place(host, compact)
 	frame:ClearAllPoints()
+	-- Collapsed, it fills the list area right under the tabs; 8 px keeps Back and the icon off the tab edge.
 	if compact then
-		frame:SetAllPoints(host)
+		frame:SetPoint("TOPLEFT", host, "TOPLEFT", 0, -8)
+		frame:SetPoint("BOTTOMRIGHT", host)
 	else
 		frame:SetPoint("TOPLEFT", host, "TOPLEFT", 16, -14)
 		frame:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -12, 14)
@@ -1356,7 +1370,7 @@ local function layout(statCount, blockCount, hasNotes)
 	put(title, textHeight(title, 2), 6)
 	put(subtitle, textHeight(subtitle, 1), 3)
 	put(divider, divider:GetHeight(), 4)
-	put(gain, textHeight(gain, 2), 8)
+	put(gain, textHeight(gain, 3), 8)
 	whyLabel:SetShown(statCount > 0)
 	trust:SetShown(statCount > 0 and trust.tip ~= nil)
 	if statCount > 0 then put(whyLabel, textHeight(whyLabel, 1), 10) end
@@ -1387,7 +1401,7 @@ local function layout(statCount, blockCount, hasNotes)
 	end
 end
 
-local function gainLine(row, why, worn)
+function CharDetail.GainLine(row, why, worn)
 	local green = GREEN_FONT_COLOR
 	if row.empty then return green:WrapTextInColorCode("New: your " .. ns.CharPage.SlotName(row.slot) .. " slot is empty") end
 
@@ -1395,7 +1409,10 @@ local function gainLine(row, why, worn)
 	local rest = ""
 	if over[2] then rest = " over your main and off hand" end
 	if over[1] and not over[2] then rest = " over " .. (linkName(over[1].link) or "what you wear") end
-	return green:WrapTextInColorCode(ns.CharPage.GainText(row)) .. rest
+	local text = green:WrapTextInColorCode(ns.CharPage.GainText(row))
+	local byRoll = ns.Tooltip and ns.Tooltip.ByRoll(ask(ns.Score.ForLink, row.link or "item:" .. row.itemID))
+	if byRoll then return text .. " on average" .. rest .. "\n" .. grey(byRoll) end
+	return text .. rest
 end
 
 local function notesText(row, why, item, st)
@@ -1434,7 +1451,7 @@ function CharDetail.Show(row)
 	-- Live stats when the client has the item (era items carry stale ones in the data), else the data's own.
 	local item = Score.FromLink(row.link or "item:" .. row.itemID) or (ns.Items or NONE)[row.itemID]
 	local why = Score.Why and st and item and ask(Score.Why, item, st, row.slot) or nil
-	gain:SetText(gainLine(row, why, st and st.worn or NONE))
+	gain:SetText(CharDetail.GainLine(row, why, st and st.worn or NONE))
 	gainHover:SetShown(not row.empty)
 
 	trust.tip = nil
@@ -1520,4 +1537,4 @@ function CharDetail.Help(heading, body)
 	helpBox:Show()
 end
 
-for _, event in ipairs({ "EG_TRACK_CHANGED", "EG_SPEC_CHANGED" }) do ns.On(event, function() if current and content and content:IsShown() then updateGet() end end) end
+for _, event in ipairs({ "EG_TRACK_CHANGED", "EG_SPEC_CHANGED" }) do ns.On(event, function() if current and content and content:IsShown() then refreshGet() end end) end

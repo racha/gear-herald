@@ -9,7 +9,9 @@
 --   prefs.ahAuto           AUCTION_HOUSE_SHOW starts AH.Scan() once the AH frame shows, at most every AUTO_GAP (a
 --                          stopped scan counts). A browse search of the player's own stops any running scan.
 --   AH.Rows(ctx, suggest)  AH and bag upgrades for the UI: per slot the best 5 Suggest rows (suggest defaults to
---                          Suggest.For), cheapest first, each with price (copper, nil for bags) and group (AH.SLOTS name).
+--                          Suggest.For) as copies, a row with a visible AH offer on that offer (src, effort, rank) whatever its
+--                          easiest source, cheapest first, each with price (copper, nil for bags) and group (AH.SLOTS name);
+--                          a random-suffix item (ns.Items rsMean) also gets lo, hi (Score.Range at its future level, else now).
 --   AH.Sort(rows, column, desc, nameOf)  a sorted copy for the column headers: column "price" (bags 0), "name"
 --                          (nameOf(itemID) -> cached name or nil; uncached last either way), "level" (required) or
 --                          "gain"; nil keeps the given order. Ties keep the given order, so the sort is stable.
@@ -287,22 +289,46 @@ function AH.Sort(rows, column, desc, nameOf)
 	return out
 end
 
+-- A copy of a Suggest row for the AH list: a bag row as it is, else on its AH offer; nil without one the preferences show.
+local function offerRow(row, ctx, group)
+	local copy, offer = { group = group }, (ns.AHCache or NONE)[row.itemID]
+	for k, v in pairs(row) do copy[k] = v end
+	local t = row.src.t
+	if t == "bag" then return copy end
+	if t == "bank" or t ~= "ah" and not offer then return nil end
+
+	if t ~= "ah" then
+		local src = { t = "ah", cost = offer.price, seen = offer.seen }
+		local effort = ns.Effort.Of(src, ctx)
+		if not effort then return nil end
+		src.effort = effort
+		copy.src, copy.effort, copy.rank = src, effort, ns.Effort.Rank(row.gain, effort)
+	end
+	copy.price = copy.src.cost
+	return copy
+end
+
 function AH.Rows(ctx, suggest)
 	suggest = suggest or ns.Suggest.For
-	local out, seen = {}, {}
+	local Score, out, seen, states = ns.Score, {}, {}, {}
 	for slot = 1, LAST_SLOT do
 		local picked = {}
 		-- Rings and trinkets come back from both slots of the pair (and one-handers from both hands): one row per item.
 		for _, row in ipairs(suggest(slot, ctx)) do
-			local t, group = row.src.t, GROUP[row.slot]
-			if #picked < PER_SLOT and group and (t == "ah" or t == "bag") and not seen[row.itemID] then
-				seen[row.itemID] = true
-				row.price, row.group = t == "ah" and row.src.cost or nil, group
-				picked[#picked + 1] = row
-			end
+			local group = GROUP[row.slot]
+			local copy = #picked < PER_SLOT and group and not seen[row.itemID] and offerRow(row, ctx, group)
+			if copy then seen[row.itemID], picked[#picked + 1] = true, copy end
 		end
 		table.sort(picked, cheaper)
-		for _, row in ipairs(picked) do out[#out + 1] = row end
+		for _, row in ipairs(picked) do
+			local future = row.future
+			if ((ns.Items or NONE)[row.itemID] or NONE).rsMean then
+				local st = future and (states[future] or Score.State(future)) or Score.Current()
+				if future then states[future] = st end
+				if st then row.lo, row.hi = Score.Range(row.itemID, st, row.slot) end
+			end
+			out[#out + 1] = row
+		end
 	end
 	return out
 end

@@ -419,7 +419,7 @@ end
 assert(button, "Get Item button is built")
 assert(ignore, "Ignore button is built")
 
-local row = { itemID = 42, slot = 5, gain = 9, src = { t = "bag" } }
+local row = { itemID = 42, slot = 5, gain = 9, src = { t = "vendor" } }
 row.srcs = { row.src }
 ns.Track = nil
 ns.CharDetail.Show(row)
@@ -462,6 +462,25 @@ assert(#adds == 2 and tracked[42], "the click adds")
 tracked[42] = nil
 ns.Fire("EG_TRACK_CHANGED")
 assert(button.text == "Get Item", "EG_TRACK_CHANGED refreshes the button")
+
+-- An item in the bags or bank has nothing to get: no button, unless it is tracked; Untrack takes the button away and the
+-- layout runs again.
+for _, t in ipairs({ "bag", "bank" }) do
+	local owned = { itemID = 43, slot = 5, gain = 9, src = { t = t } }
+	ns.CharDetail.Show(owned)
+	assert(not button.shown, t .. ": no Get Item")
+	tracked[43] = true
+	ns.Fire("EG_TRACK_CHANGED")
+	assert(button.shown and button.text:find("Tracking"), t .. ", tracked: Untrack stays")
+	local shows, Show = 0, ns.CharDetail.Show
+	ns.CharDetail.Show = function(r)
+		shows = shows + 1
+		return Show(r)
+	end
+	button.scripts.OnClick(button)
+	ns.CharDetail.Show = Show
+	assert(not tracked[43] and not button.shown and shows == 1, t .. ", untracked: gone, laid out again")
+end
 
 -- Ignore: hides the item (untracked too), says how to undo, and hands the page the id to move the selection on.
 tracked[42] = true

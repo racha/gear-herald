@@ -425,6 +425,30 @@ ns.SimChecked = nil
 trusts(trust(), "Estimated|Stat weights for Arms at levels 30–39 aren't confirmed by wowsims combat sims yet.")
 assert(ns.CharDetail.GAIN_HELP:find("^Gain %% is how much more") and ns.CharDetail.GAIN_HELP:find("not Pawn's number%.$"))
 
+-- The gain line: an unrolled random suffix whose rolls round apart says its number is an average, with the range under it.
+local savedGreen, savedForLink = GREEN_FONT_COLOR, ns.Score.ForLink
+GREEN_FONT_COLOR = { WrapTextInColorCode = function(_, t) return t end }
+assert(loadfile(here .. "/../UI/Tooltip.lua"))("GearHerald", ns)
+local asked, rolls
+ns.Score.ForLink = function(link)
+	asked = link
+	return rolls
+end
+local wornNeck = { [2] = { link = "|Hitem:9|h[Old Chain]|h" } }
+local function gainLine(o)
+	local r = { itemID = 77, slot = 2, gain = 12 }
+	for k, v in pairs(o or {}) do r[k] = v end
+	return ns.CharDetail.GainLine(r, nil, wornNeck)
+end
+assert(gainLine() == "+12% over Old Chain" and asked == "item:77", gainLine())
+rolls = { gain = 12, lo = -7.6, hi = 30.6 }
+assert(gainLine() == "+12% on average over Old Chain\n-8% to +31% by roll", gainLine())
+assert(gainLine({ link = "item:77:x" }) and asked == "item:77:x", "the row's own link")
+assert(gainLine({ empty = true }):find("^New: your ") and not gainLine({ empty = true }):find("by roll"), "an empty slot stays New")
+rolls = { gain = 12, lo = 11.6, hi = 12.4 }
+assert(gainLine() == "+12% over Old Chain", "rolls that round alike")
+GREEN_FONT_COLOR, ns.Score.ForLink = savedGreen, savedForLink
+
 -- Settings: one check row for the seasonal and event source, off by default (src.event Never), and no second cycle row for it.
 ns.SOURCES = { "quest", "event" }
 assert(loadfile(here .. "/../UI/CharSettings.lua"))("GearHerald", ns)

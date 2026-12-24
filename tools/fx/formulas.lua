@@ -109,7 +109,14 @@ function F.countedByData(e)
 	if aura == 30 and misc == 95 then return true end
 	if aura == 22 and misc == 1 then return true end
 	if aura == 552 or aura == 593 then return true end
+	if aura == 189 then return C.RATING_MASK[misc] ~= nil end
 	return C.AURA[aura] ~= nil
+end
+
+-- An equip spell that works in one kind of area only: its text says "In a Snowy area, ..." (build-data.lua's PARTIAL).
+local function areaOnly(db, spell)
+	local row = db.spells[spell]
+	return row and tostring(row.AuraDescription_lang or ""):find(F.const.PARTIAL.area) and true
 end
 
 -- Key build-data.lua would give a counted equip aura (sets add it as a passive entry; items already have it).
@@ -119,6 +126,7 @@ local function dataKey(e)
 	if aura == 13 then return (misc & C.SPELL_SCHOOLS == C.SPELL_SCHOOLS) and "sp" or C.SCHOOL[misc] end
 	if aura == 30 then return "def" end
 	if aura == 22 then return "armor" end
+	if aura == 189 then return C.RATING_MASK[misc] end
 	return C.AURA[aura] or BUFF[aura]
 end
 
@@ -145,7 +153,7 @@ local function passive(e, isSet)
 		if not isSet then return { stat = true } end
 		if aura == 552 or aura == 593 then return statEntries({ aura = aura, misc = misc, pts = e.pts }, { up = 1 }) end
 		local key = dataKey(e)
-		return { entries = { { k = "stat", s = key, v = round2(ratingOf(key, e.pts)), up = 1 } } }
+		return { entries = { { k = "stat", s = key, v = round2(aura == 189 and e.pts or ratingOf(key, e.pts)), up = 1 } } }
 	end
 	if buffKey(e) then return { entries = statEntries(e, { up = 1 }) } end
 	if aura == 15 then return { entries = { { k = "dmg", v = e.pts, pct = 100, on = "taken" } } } end
@@ -300,7 +308,10 @@ function F.source(ctx)
 				out = e.effect == 3 and { dummy = true } or SUMMON_EFFECT[e.effect] and ai("summon (effect " .. e.effect .. ")", true)
 					or ZERO_EFFECT[e.effect] and zero("non-combat effect " .. e.effect) or ai("equip effect " .. e.effect, AI_EFFECT[e.effect])
 			else
-				out = passive(e, src.kind == "set")
+				-- Off-hand hit is not in the item's stats, so like a set bonus it needs an entry.
+				local q = db.equipped[leaf.spell]
+				out = passive(e, src.kind == "set" or q and q.EquippedItemInvTypes == F.const.PARTIAL.offHand)
+				if (out.stat or out.entries) and areaOnly(db, leaf.spell) then out = zero("only in one kind of area") end
 			end
 		else
 			out = fired(e, leaf)

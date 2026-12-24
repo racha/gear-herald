@@ -106,6 +106,10 @@ for _, el in ipairs(e) do assert(not (el.row and el.slot == 5), "no chest row") 
 local chestAt
 for i, el in ipairs(e) do if el.slot == at(m, 5) then chestAt = i end end
 assert(e[chestAt + 1].slot == at(m, 9), "header after chest is wrist")
+-- The Herald Tips row: first while there are tips, gone at none.
+e = Elements(m, {}, { 3, 1 })
+assert(#e == 21 + 1 and e[1].tips[1] == 3 and e[1].tips[2] == 1 and e[2].slot == at(m, 1), "Herald Tips row first")
+assert(#Elements(m, {}, { 0, 0 }) == 21 and not Elements(m, {}, { 0, 0 })[1].tips, "no tips: no row")
 
 -- Settings list: "Show upgrades ahead" right after "Upgrades per slot"; Off, +1 level, +N levels.
 assert(loadfile(here .. "/../UI/CharSettings.lua"))("GearHerald", W.ns)
@@ -135,6 +139,15 @@ local opened = Rows({ [30] = true, [7] = true }, true)
 assert(#opened == #rows + 3, "two restore rows and Restore all")
 assert(shape({ opened[ignoredAt + 1], opened[ignoredAt + 2], opened[ignoredAt + 3] }) == "restore:7 restore:30 restoreAll", shape(opened))
 assert(opened[ignoredAt + 4] == rows[ignoredAt + 1], "the rest follows unchanged")
+-- Herald Tips first; its "When to tip" rows hidden while the mode is Off; no Auction House trigger.
+assert(rows[1].label == "Herald Tips" and rows[2].key == "tips" and rows[2].default == "casual", "Herald Tips section on top")
+local whenRows, off = 0, Rows({}, false, true)
+for _, r in ipairs(rows) do
+	if r.tipsOn then whenRows = whenRows + 1 end
+	assert(r.key ~= "tipOnAH", "no AH trigger row")
+end
+assert(whenRows == 11 and #off == #rows - 11, "the four kinds, Dismissed tips, When to tip (a section and five triggers): hidden while Off")
+for _, r in ipairs(off) do assert(not r.tipsOn, "no trigger row while Off") end
 
 -- AH badge: a row whose best or any other source is a cached AH offer.
 local offer = { t = "ah", cost = 5, seen = 1 }
@@ -174,6 +187,7 @@ assert(PadBack({ confirm = true, compactDetail = true, tracked = true }) == "con
 assert(PadBack({ compactDetail = true, settings = true }) == "back")
 assert(PadBack({ settings = true }) == "upgrades" and PadBack({ tracked = true }) == "upgrades")
 assert(PadBack({}) == "pass")
+assert(PadBack({ tips = true, settings = true }) == "back" and PadBack({ confirm = true, tips = true }) == "confirm", "Tips view: back to the list")
 
 -- Pad steps in settings: a stepper clamps at both ends, a cycle wraps both ways; no frames yet, no nodes.
 local PadStep, stepper, cycle = W.ns.CharSettings.PadStep, { kind = "stepper", min = 1, max = 10 }, { kind = "cycle" }
@@ -248,13 +262,13 @@ local SAVED = {
 	"CreateFrame", "UIParent", "CharacterFrame", "CharacterFrameModeTab1", "hooksecurefunc", "CreateScrollBoxListLinearView", "ScrollUtil",
 	"CreateAnchor", "CreateDataProvider", "ScrollBoxConstants", "SOUNDKIT", "PlaySound", "GameTooltip", "ToggleCharacter", "ShowUIPanel",
 	"NORMAL_FONT_COLOR", "HIGHLIGHT_FONT_COLOR", "GRAY_FONT_COLOR", "ORANGE_FONT_COLOR", "GREEN_FONT_COLOR", "time", "SmartNavigation",
-	"YELLOW_FONT_COLOR", "RED_FONT_COLOR", "InCombatLockdown", "OpenWorldMap", "UiMapPoint", "C_SuperTrack", "WorldMapFrame",
+	"YELLOW_FONT_COLOR", "RED_FONT_COLOR", "InCombatLockdown", "OpenWorldMap", "UiMapPoint", "C_SuperTrack", "WorldMapFrame", "BaseScrollBoxEvents",
 }
 local saved = {}
 for _, name in ipairs(SAVED) do saved[name] = _G[name] end
 local item = { GetItemInfo = function(id) return "Item " .. id, "[Item " .. id .. "]", 3 end, GetItemIconByID = function() return 1 end, RequestLoadItemDataByID = function() end }
 local P = dofile(here .. "/wow.lua")(here .. "/..", { item = item })
-for _, file in ipairs({ "UI/CharPage.lua", "UI/CharSettings.lua", "UI/CharDetail.lua", "UI/CharTracked.lua" }) do assert(loadfile(here .. "/../" .. file))("GearHerald", P.ns) end
+for _, file in ipairs({ "UI/CharTracked.lua", "UI/Tips.lua", "UI/CharPage.lua", "UI/CharSettings.lua", "UI/CharDetail.lua" }) do assert(loadfile(here .. "/../" .. file))("GearHerald", P.ns) end
 
 -- Frames that take any call; Show/Hide/IsShown keep a flag, strata and level are recorded.
 local MOCK = {}
@@ -347,7 +361,7 @@ function CreateDataProvider(list) return list end
 local color = { GetRGB = function() return 1, 1, 1 end, WrapTextInColorCode = function(_, t) return t end }
 NORMAL_FONT_COLOR, HIGHLIGHT_FONT_COLOR, GRAY_FONT_COLOR, ORANGE_FONT_COLOR, GREEN_FONT_COLOR, ScrollBoxConstants = color, color, color, color, color, {}
 YELLOW_FONT_COLOR, RED_FONT_COLOR = color, color
-SOUNDKIT, PlaySound, time = {}, function() end, os.time
+SOUNDKIT, PlaySound, time, BaseScrollBoxEvents = {}, function() end, os.time, {}
 P.login()
 local ns = P.ns
 assert(ns.CharPage.Anchors(), "page built")
@@ -381,6 +395,165 @@ assert(guides[#guides] == 11, "the next C opens on that item's Guide")
 -- No longer tracked: the view opens on its first row, quietly.
 ns.Fire("EG_SHOW_TRACKED", 99)
 assert(ns.CharTracked.Picked().id == 11 and not P.said("no longer"), "untracked item: the view, no complaint")
+
+-- Herald Tips: shown, the Tips view at once; closed, armed with the chat line; the callout arms silently and disarms.
+local tipsSeen = 0
+ns.Tips = { Count = function() return 2, 1 end, Seen = function() tipsSeen = tipsSeen + 1 end }
+CharacterFrame:Show()
+ns.Fire("EG_SHOW_TIPS")
+assert(tipsSeen == 1 and ns.CharPage.Anchors().page:IsShown(), "window shown: the Tips view, seen")
+ns.CharPage.Anchors().page:Hide()
+CharacterFrame:Hide()
+ns.Fire("EG_SHOW_TIPS")
+assert(tipsSeen == 1 and P.said("Press C to see your tips in Gear Herald%."), "closed: armed with the chat line")
+CharacterFrame:Show()
+assert(tipsSeen == 2, "the next C opens the Tips view")
+ns.CharPage.Anchors().page:Hide()
+CharacterFrame:Hide()
+P.lines = {}
+ns.Fire("EG_ARM_TIPS")
+assert(#P.lines == 0, "armed silently")
+ns.Fire("EG_DISARM_TIPS")
+CharacterFrame:Show()
+assert(tipsSeen == 2, "disarmed: the next C opens the page as usual")
+-- The Tips view's rows build on these frames: a header, a card (tracked and not), the empty and Off states.
+ns.Tips.LastingOf = function() return "good until ~L31" end
+local tipRows, tipsBox = { { kind = "group", tipKind = "quest", title = "Quest chain", sub = "1 tip" } }, nil
+for _, r in ipairs({ { itemID = 12, slot = 3, gain = 5, src = { t = "quest", id = 1 } }, { itemID = 40, slot = 3, gain = 4, src = { t = "bag" } } }) do
+	tipRows[#tipRows + 1] = { kind = "card", tip = { kind = r.src.t == "bag" and "now" or "quest", key = "k" }, row = r, key = "k" }
+end
+tipRows[#tipRows + 1] = { kind = "empty" }
+tipRows[#tipRows + 1] = { kind = "empty", off = true }
+for _, box in ipairs(boxes) do
+	local frame = mock()
+	if pcall(box.view.factory, function(_, init) init(frame, tipRows[1]) end, tipRows[1]) and frame.mute then tipsBox = box end
+end
+assert(tipsBox, "the Tips view's list")
+for _, e in ipairs(tipRows) do
+	local ok, err = pcall(tipsBox.view.factory, function(_, init) init(mock(), e) end, e)
+	assert(ok, e.kind .. ": " .. tostring(err))
+end
+-- A refresh with a tip open shows its new row; the old one while the list is being built; gone: back to the Tips view.
+local card = mock()
+tipsBox.view.factory(function(_, init) init(card, tipRows[2]) end, tipRows[2])
+function card:IsMouseOver() return true end
+local shownRows, tipList, tipReady, realShow = {}, {}, true, ns.CharDetail.Show
+ns.CharDetail.Show = function(r) shownRows[#shownRows + 1] = r end
+ns.Tips.List = function() return tipList, tipReady end
+ns.CharPage.Anchors().page:Hide()
+CharacterFrame:Hide()
+function CharacterFrame:IsRightPaneCollapsed() return true end
+function InCombatLockdown() return false end
+ns.Fire("EG_SHOW_TIPS")
+CharacterFrame:Show()
+tipsSeen = 2
+local detailFrame = ns.CharPage.Anchors().detail
+card.scripts.OnMouseUp(card, "LeftButton")
+assert(shownRows[#shownRows] == tipRows[2].row and detailFrame:IsShown(), "card: its detail over the list")
+local newRow = { itemID = 12, slot = 3, gain = 8, src = { t = "quest", id = 1 } }
+tipList = { { rows = { { itemID = 12, slot = 5, gain = 1 }, { itemID = 40, slot = 3, gain = 4 } } }, { rows = { newRow } } }
+ns.Fire("EG_TIPS_CHANGED")
+assert(shownRows[#shownRows] == newRow and detailFrame:IsShown(), "refresh: the new row, still open")
+tipList, tipReady = {}, false
+ns.Fire("EG_TIPS_CHANGED")
+assert(shownRows[#shownRows] == newRow and detailFrame:IsShown(), "list not ready: the old row stays")
+tipReady = true
+ns.Fire("EG_TIPS_CHANGED")
+assert(not detailFrame:IsShown(), "gone: the Tips view again")
+
+-- With Herald Tips up, each way to another view leaves it: the Gear obtained toast, a tracked item, Show in Gear Herald. A
+-- tip open in the collapsed window does not leave its detail over the list; a tracked item's Guide still opens over it.
+local views = {}
+for _, f in ipairs(made) do if f.parent == ns.CharPage.Anchors().list then views[#views + 1] = f end end
+local listView, trackedList, tipsList = views[1], views[3], views[4]
+local function onTips()
+	tipList = { { rows = { newRow } } }
+	ns.Fire("EG_SHOW_TIPS")
+	assert(tipsList:IsShown() and not listView:IsShown(), "the Tips view")
+	card.scripts.OnMouseUp(card, "LeftButton")
+	assert(detailFrame:IsShown(), "a tip open")
+end
+-- The item is a listed upgrade, so keepSelection leaves compact as it finds it.
+local Top = ns.Suggest.Top
+ns.Suggest.Top = function(slot) return slot == 3 and { newRow } or {} end
+onTips()
+ns.Fire("EG_SHOW_SLOT", 12, 3)
+assert(listView:IsShown() and not tipsList:IsShown() and not detailFrame:IsShown(), "gear obtained: the list")
+onTips()
+ns.Fire("EG_SHOW_ITEM", 12, 3)
+assert(listView:IsShown() and not tipsList:IsShown() and not detailFrame:IsShown(), "show item: the list")
+onTips()
+local guidesBefore = #guides
+ns.Fire("EG_SHOW_TRACKED", 12)
+assert(not tipsList:IsShown() and not listView:IsShown() and not trackedList:IsShown() and #guides == guidesBefore + 1 and guides[#guides] == 12, "collapsed: the Guide over the list")
+CharacterFrame.IsRightPaneCollapsed = nil
+onTips()
+ns.Fire("EG_SHOW_TRACKED", 12)
+assert(trackedList:IsShown() and not tipsList:IsShown(), "wide: the tracked rows")
+InCombatLockdown, ns.CharDetail.Show, ns.Tips.List, ns.Suggest.Top, tipsSeen = nil, realShow, nil, Top, 2
+
+-- The alert with the window closed and no micro button: the toast, and the next C opens the Tips view.
+local After, late = C_Timer.After, {}
+C_Timer.After = function(delay, fn) if delay == 11.5 then late[#late + 1] = fn else After(delay, fn) end end
+local function closed()
+	ns.CharPage.Anchors().page:Hide()
+	CharacterFrame:Hide()
+end
+closed()
+ns.Fire("EG_TIPS_ALERT", 2, "level")
+CharacterFrame:Show()
+assert(tipsSeen == 3 and not P.said("an error in"), "toast: armed")
+-- The arm ends with the toast's time; an older timer never ends a newer alert's arm, or one a click or link made.
+closed()
+ns.Fire("EG_TIPS_ALERT", 2, "level")
+assert(#late == 2, "each alert has its timer")
+late[1]()
+CharacterFrame:Show()
+assert(tipsSeen == 4, "the older timer: still armed")
+closed()
+ns.Fire("EG_TIPS_ALERT", 2, "level")
+late[3]()
+CharacterFrame:Show()
+assert(tipsSeen == 4, "11.5 s later: the next C opens the page as usual")
+closed()
+ns.Fire("EG_TIPS_ALERT", 2, "level")
+ns.Fire("EG_SHOW_TIPS")
+late[4]()
+CharacterFrame:Show()
+assert(tipsSeen == 5, "a chat link's arm stays")
+-- The Gamepad UI (chat line alone) and the window already open: a timer too.
+ns.Pad = { On = function() return true end, Pop = function() end, Push = function() end, Refresh = function() end, Glyph = function() end, L = {} }
+closed()
+ns.Fire("EG_TIPS_ALERT", 2, "level")
+ns.Pad = nil
+assert(#late == 5, "gamepad: a timer")
+late[5]()
+CharacterFrame:Show()
+assert(tipsSeen == 5, "gamepad: disarmed")
+ns.CharPage.Anchors().page:Hide()
+ns.Fire("EG_TIPS_ALERT", 2, "level")
+assert(#late == 6, "window open: a timer")
+C_Timer.After, tipsSeen = After, 3
+-- With the micro button shown: the callout; combat hides it and drops the arm.
+ns.CharPage.Anchors().page:Hide()
+CharacterFrame:Hide()
+CharacterMicroButton = mock()
+function CharacterMicroButton:IsVisible() return true end
+-- The arrow template's Arrow and Glow are textures, not the mock's methods.
+local plainFrame = CreateFrame
+CreateFrame = function(kind, name, parent, template)
+	local f = plainFrame(kind, name, parent, template)
+	if template == "GlowBoxArrowTemplate" then f.Arrow, f.Glow = mock(), mock() end
+	return f
+end
+function InCombatLockdown() return false end
+ns.Fire("EG_TIPS_ALERT", 2, "level")
+ns.Fire("EG_COMBAT_START")
+CharacterFrame:Show()
+CreateFrame, InCombatLockdown = plainFrame, nil
+assert(tipsSeen == 3 and not P.said("an error in"), "callout: combat hides it and disarms")
+CharacterMicroButton = nil
+ns.Tips = nil
 
 -- Gear obtained: the upgrade list with that slot's group opened.
 ns.Char().collapsed[3] = true
@@ -433,9 +606,9 @@ for _, f in ipairs(made) do
 	if f.parent == T.list then views[#views + 1] = f end
 	if rawget(f, "Left") and f ~= T.tracking and f ~= T.settings then listTab = f end
 end
-local upgradesView, settingsView, trackedView = views[1], views[2], views[3]
+local upgradesView, settingsView, trackedView, tipsView = views[1], views[2], views[3], views[4]
 local function click(f) f.scripts.OnClick(f) end
-assert(#views == 3 and listTab and upgradesView:IsShown() and T.zone:IsShown(), "List: the upgrades and the checkbox")
+assert(#views == 4 and listTab and upgradesView:IsShown() and T.zone:IsShown(), "List: the upgrades and the checkbox")
 click(T.settings)
 assert(settingsView:IsShown() and not upgradesView:IsShown() and not T.zone:IsShown(), "Settings tab: the settings list, no checkbox")
 click(T.settings)
@@ -531,6 +704,27 @@ assert(#nodes == 1 and nodes[1].region == dropButton and nodes[1].select == nil 
 function offRowFrame.next:IsEnabled() return true end
 nodes[1].onDir(1)
 assert(ns.Char().offspec == "none" and prefsFired == 2, "pad right wraps to Off")
+-- The Tips mode stepped with the pad: the rows under "When to tip" go with Off and come back.
+local tipsData, tipsRow, given = nil, mock(), nil
+for _, r in ipairs(ns.CharSettings.ROWS) do if r.key == "tips" then tipsData = r end end
+settingsBox.view.factory(function(_, init) init(tipsRow, tipsData) end, tipsData)
+function settingsBox:ForEachFrame(fn) fn(tipsRow, tipsData) end
+function settingsBox:SetDataProvider(list) given = list end
+function tipsRow.next:IsEnabled() return true end
+function tipsRow.prev:IsEnabled() return true end
+local function whenRows()
+	local n = 0
+	for _, r in ipairs(given or {}) do if r.tipsOn then n = n + 1 end end
+	return given and n
+end
+ns.db.prefs.tips = "casual"
+local tipsNode = ns.CharSettings.PadNodes()[1]
+tipsNode.onDir(-1)
+assert(ns.db.prefs.tips == "off" and whenRows() == 0, "Off: the dependent rows go")
+tipsNode.onDir(1)
+assert(ns.db.prefs.tips == "casual" and whenRows() == 11, "on again: they come back")
+assert(ns.CharSettings.PadNodes()[1].key == tipsNode.key, "the same key, so the focus stays on the row")
+settingsBox.SetDataProvider = nil
 function settingsBox:ForEachFrame() end
 offRowFrame.next.IsEnabled = nil
 

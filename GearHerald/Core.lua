@@ -13,16 +13,19 @@
 --                            collapsed = { [slotID 1..18] = true } (character page slot groups),
 --                            tracked = { { id, slot, src = "t:id", added = time, gain?, spec } } (the "Get Item" list: Track.lua,
 --                            oldest first; each spec keeps its own), ignored = { [itemID] = true } (hidden from suggestions),
---                            bank = { item link strings } (what the character bank held when it was last open: Suggest.lua,
+--                            bank = { item link strings } (the gear the character bank held when it was last open: Suggest.lua,
 --                            at most 200), weights = { use = { [specKey] = "default" | a db.profiles name } } (Weights.lua
 --                            ns.StatWeights; a spec without an entry uses Default), offspec = "none" | a Spec.List key (the
---                            off-spec tooltip line, OffSpec.lua), offspecSet = "auto" | "owned" | an Equipment Manager set id }.
+--                            off-spec tooltip line, OffSpec.lua), offspecSet = "auto" | "owned" | an Equipment Manager set id,
+--                            tips = { state = { [key] = "told" | "seen" | "gone" }, last?, level?, deaths?, deathAt?,
+--                            collapsed? = { [group id] = true } (UI/Tips.lua) } (Tips.lua) }.
 --   ns.DEFAULT_WEIGHTS       the base table Default scores with ("leveling").
 --   ns.ProfileName(name, reserve?)  name trimmed and cut to 32 characters (less reserve, for a suffix), nil when empty; a
 --                            valid db.profiles key is its own result.
 --   ns.DEFAULT_PREFS         the prefs a fresh install gets; the repair pass puts back any missing or damaged one.
 --   ns.SOURCES               the source kinds a preference exists for.
---   EG_PREFS_CHANGED         fired by whoever writes ns.db.prefs; the engine's caches clear on it.
+--   EG_PREFS_CHANGED         fired by whoever writes ns.db.prefs, and when a needed reputation standing (Suggest.lua) or a late
+--                            level (below) moved; the engine's caches clear and the open page refreshes on it.
 --   ns.OnBlocked(ev, addon, func)  the one ADDON_ACTION_BLOCKED/FORBIDDEN reporter.
 --   ns.commands.<name>(args, rest) /gh <name>; rest is the raw text after the name (item links keep their spaces).
 --                            /gh alone fires EG_TOGGLE_WINDOW, as does GearHerald_OnCompartmentClick.
@@ -32,11 +35,12 @@
 --   maxEffort = 1..5, onlyZone, alertZone, solo, tooltip = bool, behind = 1..59, perSlot = 1..10, ahead = 0..5,
 --   ahAuto = bool (AH.lua scans when the Auction House opens), arrows = bool, rollAdvice = bool (Need/Greed line on loot rolls),
 --   slotBehind = bool (levels-behind marks on the Character window slots), arrowCorner = "TOPLEFT"|"TOPRIGHT"|"BOTTOMLEFT",
---   arrowSize = "normal"|"small" (UI/Arrows.lua) },
+--   arrowSize = "normal"|"small" (UI/Arrows.lua), tips = "off"|"casual"|"detailed", tipReplace = 10..50 (% better that ends "good until"), tipNow, tipDungeon, tipQuest, tipBuy (tip kinds),
+--   tipOnLevel, tipOnZone, tipOnDeath, tipOnLeave, tipOutgrown (tip triggers) = bool (Tips.lua) },
 --   profiles = { [name] = { stats = { [stat] = 0..20 } } } (account-wide custom stat weights, Weights.lua),
 --   chars = { ["Name-Realm"] = ... },
 --   ah = AH.lua's own table, lastTest = Debug.lua's last command output, news = WhatsNew.lua's { seen, never },
---   guide = UI/Guide.lua's { done } }. Other keys are dropped by the repair pass.
+--   guide = UI/Guide.lua's { done }, tipsIntro = UI/TipsIntro.lua's { done } }. Other keys are dropped by the repair pass.
 local addonName, ns = ...
 
 local VERSION, DEBUG_CAP = 4, 500
@@ -140,13 +144,22 @@ ns.On("ADDON_ACTION_BLOCKED", function(addon, func) ns.OnBlocked("ADDON_ACTION_B
 ns.On("ADDON_ACTION_FORBIDDEN", function(addon, func) ns.OnBlocked("ADDON_ACTION_FORBIDDEN", addon, func) end)
 ns.On("PLAYER_REGEN_DISABLED", function() ns.Fire("EG_COMBAT_START") end)
 
+-- UnitLevel may still answer the old level while PLAYER_LEVEL_UP runs; what a listener cached then goes a frame later.
+ns.On("PLAYER_LEVEL_UP", function(level)
+	local now = UnitLevel("player")
+	if type(level) ~= "number" or ns.Secret(level) or ns.Secret(now) or level == now then return end
+
+	C_Timer.After(0, function() ns.Fire("EG_PREFS_CHANGED") end)
+end)
+
 ---------------------------------------------------------------------------------------------------------------------
 -- SavedVariables
 
 local SOURCES = { "quest", "vendor", "ah", "bank", "world", "rare", "dungeon", "raid", "craft", "rep", "pvp", "event", "unknown" }
 local PREF = { prefer = true, normal = true, avoid = true, never = true }
-local TOP = { version = true, debug = true, debugLog = true, prefs = true, profiles = true, chars = true, ah = true, lastTest = true, news = true, guide = true }
-local CHAR_KEYS = { spec = true, alerted = true, collapsed = true, tracked = true, ignored = true, bank = true, weights = true, offspec = true, offspecSet = true }
+local TOP = { version = true, debug = true, debugLog = true, prefs = true, profiles = true, chars = true, ah = true, lastTest = true, news = true, guide = true, tipsIntro = true }
+local CHAR_KEYS = { spec = true, alerted = true, collapsed = true, tracked = true, ignored = true, bank = true, weights = true, offspec = true, offspecSet = true, tips = true }
+local TIPS_KEYS, TIP_STATES = { state = true, last = true, level = true, deaths = true, deathAt = true, collapsed = true }, { told = true, seen = true, gone = true }
 local TRACKED_KEYS = { id = true, slot = true, src = true, added = true, gain = true, spec = true }
 local BANK_CAP = 200
 ns.SOURCES = SOURCES
@@ -174,8 +187,12 @@ end
 local DEFAULT_SRC = { rep = "avoid", pvp = "never", event = "never", unknown = "avoid" }
 for _, kind in ipairs(SOURCES) do DEFAULT_SRC[kind] = DEFAULT_SRC[kind] or "normal" end
 ns.DEFAULT_PREFS = { perSlot = 3, ahead = 0, tooltip = true, maxEffort = 5, behind = 8, onlyZone = false, alertZone = true, solo = false, ahAuto = false, arrows = true, rollAdvice = true, slotBehind = false, arrowCorner = "BOTTOMLEFT", arrowSize = "normal", src = DEFAULT_SRC }
+local TIP_BOOLS = { "tipNow", "tipDungeon", "tipQuest", "tipBuy", "tipOnLevel", "tipOnZone", "tipOnDeath", "tipOnLeave", "tipOutgrown" }
+ns.DEFAULT_PREFS.tips, ns.DEFAULT_PREFS.tipReplace = "casual", 15
+for _, key in ipairs(TIP_BOOLS) do ns.DEFAULT_PREFS[key] = true end
 -- No bottom right: the stack count sits there.
 local ARROW_CORNERS, ARROW_SIZES = { TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true }, { normal = true, small = true }
+local TIP_MODES = { off = true, casual = true, detailed = true }
 local PREF_KEYS = { src = true }
 for key in pairs(ns.DEFAULT_PREFS) do PREF_KEYS[key] = true end
 
@@ -252,9 +269,10 @@ local function repairChar(char, path, fix, profiles, current)
 	end
 
 	-- Rebuilt in place: the list is an array, oldest first, and Track.lua holds the same table. An entry from before 1.1.0
-	-- has no spec: it gets the saved spec, else the class default, silently (another character's waits for its own login).
+	-- has no spec: it gets the saved spec, silently. On "auto" it stays without: talents are not readable yet, and Track
+	-- counts such an entry as the current spec's.
 	local tracked, keep, seen = tableAt(char, "tracked", path, fix), {}, {}
-	local spec = char.spec ~= "auto" and char.spec or current and ns.Spec and ns.Spec.Auto(select(2, UnitClass("player"))) or nil
+	local spec = char.spec ~= "auto" and char.spec or nil
 	for i, e in ipairs(tracked) do
 		local ok = trackedOk(e)
 		if ok then e.spec = e.spec or spec end
@@ -303,6 +321,39 @@ local function repairChar(char, path, fix, profiles, current)
 			fix(wpath .. "use." .. tostring(specKey))
 		end
 	end
+
+	local tips, tpath = tableAt(char, "tips", path, fix), path .. "tips."
+	dropUnknown(tips, TIPS_KEYS, tpath, fix)
+	local state = tableAt(tips, "state", tpath, fix)
+	for key, v in pairs(state) do
+		if type(key) ~= "string" or not TIP_STATES[v] then
+			state[key] = nil
+			fix(tpath .. "state." .. tostring(key))
+		end
+	end
+	local closed = tableAt(tips, "collapsed", tpath, fix)
+	for key, on in pairs(closed) do
+		if type(key) ~= "string" or on ~= true then
+			closed[key] = nil
+			fix(tpath .. "collapsed." .. tostring(key))
+		end
+	end
+	for key, ok in pairs({ last = type(tips.last) == "number" and tips.last >= 0, deathAt = type(tips.deathAt) == "number" and tips.deathAt >= 0, level = int(tips.level, 1, 60) }) do
+		if tips[key] ~= nil and not ok then
+			tips[key] = nil
+			fix(tpath .. key)
+		end
+	end
+	-- An array of death times, rebuilt in place like bank.
+	if tips.deaths ~= nil then
+		local deaths, times = tableAt(tips, "deaths", tpath, fix), {}
+		for _, t in ipairs(deaths) do if type(t) == "number" then times[#times + 1] = t end end
+		local bad = false
+		for key in pairs(deaths) do if not int(key, 1, #times) then bad = true end end
+		if bad then fix(tpath .. "deaths") end
+		for key in pairs(deaths) do deaths[key] = nil end
+		for i, t in ipairs(times) do deaths[i] = t end
+	end
 end
 
 local function repair(db, fix)
@@ -334,6 +385,16 @@ local function repair(db, fix)
 		end
 	end
 
+	-- tipsIntro stays nil until the Herald Tips setup closes once: UI/TipsIntro.lua shows it while done is not true.
+	if db.tipsIntro ~= nil then
+		local intro = tableAt(db, "tipsIntro", "", fix)
+		dropUnknown(intro, { done = true }, "tipsIntro.", fix)
+		if intro.done ~= nil and intro.done ~= true then
+			intro.done = nil
+			fix("tipsIntro.done")
+		end
+	end
+
 	local prefs = tableAt(db, "prefs", "", fix)
 	-- Retired in 1.0.1 (nothing read them): dropped without a repair line.
 	prefs.alertOutdated, prefs.alertBags = nil, nil
@@ -348,7 +409,10 @@ local function repair(db, fix)
 	default(prefs, "ahead", function(v) return int(v, 0, 5) end, D.ahead, "prefs.", fix)
 	default(prefs, "arrowCorner", function(v) return ARROW_CORNERS[v] end, D.arrowCorner, "prefs.", fix)
 	default(prefs, "arrowSize", function(v) return ARROW_SIZES[v] end, D.arrowSize, "prefs.", fix)
+	default(prefs, "tips", function(v) return TIP_MODES[v] end, D.tips, "prefs.", fix)
+	default(prefs, "tipReplace", function(v) return int(v, 10, 50) end, D.tipReplace, "prefs.", fix)
 	for _, key in ipairs({ "onlyZone", "alertZone", "solo", "tooltip", "ahAuto", "arrows", "rollAdvice", "slotBehind" }) do default(prefs, key, isBool, D[key], "prefs.", fix) end
+	for _, key in ipairs(TIP_BOOLS) do default(prefs, key, isBool, D[key], "prefs.", fix) end
 
 	local profiles = tableAt(db, "profiles", "", fix)
 	for name, p in pairs(profiles) do
@@ -424,7 +488,7 @@ function ns.Char()
 	local key, chars = charKey(), ns.db.chars
 	if not key then return nil end
 
-	if not chars[key] then chars[key] = { spec = "auto", offspec = "none", offspecSet = "auto", alerted = {}, collapsed = {}, tracked = {}, ignored = {}, bank = {}, weights = { use = {} } } end
+	if not chars[key] then chars[key] = { spec = "auto", offspec = "none", offspecSet = "auto", alerted = {}, collapsed = {}, tracked = {}, ignored = {}, bank = {}, weights = { use = {} }, tips = { state = {} } } end
 	return chars[key]
 end
 
@@ -432,7 +496,8 @@ end
 -- Commands
 
 local HELP = "/gh (or /gearherald) opens the window. Commands: spec | suggest [all|slot] [level] | equipped | why <item link> (what it adds over what you wear)"
-	.. " | whatsnew (what's new in this version; turns it back on) | tour (the Gear Herald tour) | selftest | debug on|off | help"
+	.. " | whatsnew (what's new in this version; turns it back on) | tour (the Gear Herald tour) | tips [reset|onboard] (Herald Tips; reset forgets"
+	.. " which tips this character was shown, onboard opens the Herald Tips setup) | selftest | debug on|off | help"
 
 function ns.commands.help() ns.log(HELP) end
 

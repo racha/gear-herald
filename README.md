@@ -16,7 +16,8 @@ Press **C** and open the Gear Herald tab in the Character window. Every slot lis
 - **How to get it:** quest chains step by step, dungeon drops with the dungeon, entrance and level range, vendors, crafting and the Auction House.
 - **Effort rating** for every source. In Settings, set Prefer, Normal, Avoid or Never for quests, dungeons, raids, PvP, crafting and more. Upgrades are listed biggest gain first.
 - **Track as many items as you like** with Get Item, separately for each spec. Their steps tick off as you go, and you get an alert when you enter a zone where one can be got.
-- **Tooltips** say when an item is an upgrade and by how much.
+- **Tooltips** say when an item is an upgrade and by how much, with a line for each worn ring, trinket or one-hander. They can also compare items for a second spec.
+- **Herald Tips** point out upgrades you can go get when you level up, enter a zone or leave a dungeon. Never in combat; turn them off in Settings.
 - **Green arrows** on upgrades in your bags, bank, quest rewards, vendors, loot and the Auction House.
 - **Slots falling behind** are marked on the Gear Herald page; turn on level marks for the Character window slots in Settings.
 - **Need/Greed advice** on group loot rolls. It never rolls for you.
@@ -38,24 +39,17 @@ Press **C** and open the Gear Herald tab in the Character window. Every slot lis
 
 ## How it's tested
 
-![Over a billion simulated fights](media/10-billion-fights.jpg)
-
 | | |
 |---|---|
-| Simulated fights | **over 1 billion** |
-| Simulated combat | **over 700 years** (6+ million hours) |
-| Gear simulations | **125,163**, 20 damage specs, levels 30 · 40 · 50 · 60 |
-| AI tokens of analysis and review | **~3 billion** |
-| Compute | **~100 CPU hours** |
-
-![Years of combat per class](media/11-years-per-class.jpg)
-
-![What went into 1.1](media/12-what-went-into-it.jpg)
+| Simulated fights | **over 1.9 billion** |
+| Simulated combat | **over 1,250 years** |
+| Gear simulations | **117,097** in the current data, 20 damage specs, levels 30 · 40 · 50 · 60 |
+| AI tokens of analysis and review | **over 3 billion** |
 
 Gear Herald's picks are checked from several sides, not taken from one hand-made list:
 
 - **Against the game client.** Item stats, levels and suffixes come from the Forever client's own tables, and all 19,047 item ids were read back in game to confirm what the client really returns.
-- **Against combat simulations: over a billion simulated fights.** 125,163 gear simulations ran in a patched wowsims engine at levels 30, 40, 50 and 60 for 20 damage specs: 574 million fights in the final data, over 700 years of simulated combat across all runs. Mana classes are scored on kills per hour over a whole levelling cycle (fight, rest, drink), not a target dummy. Each level setup was first checked against SimGear's stat order, and a pick only counts when it wins clearly and stays on top under faster and slower levelling.
+- **Against combat simulations.** 117,097 gear simulations ran in a patched wowsims engine at levels 30, 40, 50 and 60 for 20 damage specs: 614 million fights in the current data, over 1.9 billion across all runs. Mana classes are scored on kills per hour over a whole levelling cycle (fight, rest, drink), not a target dummy. Each level setup was first checked against SimGear's stat order, and a pick only counts when it wins clearly and stays on top under faster and slower levelling.
 - **Weights learned from the sims, checked on cases they never saw.** Stat weights are fitted to those results and only kept for a spec when they do better on a frozen 20% of cases, on a level they weren't trained on, and on level-60 slots left out one at a time. Where no sim exists (tanks, healers, below level 30) the detail pane says "Estimated".
 - **A locked test set of 500 cases** taken from the simulations and checked blind by an AI judge runs before every release.
 - **Against an AI judge.** About 1,000 random characters (class, spec, level and worn gear) each got 6–7 candidates for one slot: our top 3, random items near their level and a wrong-armor trap. An AI judged them blind, every disagreement was reviewed a second time, and the real bugs it found were fixed: caster weapon stats, damage versus healing spell power, proc rates, hunter and bear attack power.
@@ -101,7 +95,7 @@ Get it from CurseForge, or download the zip from Releases and unzip it into `Wor
 
 **What is effort?** How hard an item is to get, from Easy (in your bags, a vendor, the Auction House) to Hard (a raid). Max effort and Never in Settings decide what you see; Prefer and Avoid break ties between upgrades of the same size.
 
-**I use a bag addon.** Arrows show on Blizzard's bags only for now; tooltips work everywhere.
+**I use a bag addon.** Arrows show in Blizzard's bags, Baganator and Bagnon; tooltips work everywhere.
 
 ## Bug reports
 

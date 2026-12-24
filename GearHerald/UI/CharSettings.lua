@@ -1,18 +1,20 @@
 -- Gear Herald settings list: the character page's Settings tab, in the left pane's list area. Every change writes
 -- ns.db.prefs (a char row ns.Char()) and fires EG_PREFS_CHANGED, so the page behind it refreshes at once. Own frames with
 -- the dropdown and minimal checkbox art; no Blizzard Settings or Menu code.
---   CharSettings.ROWS        the rows in order: { kind = "section"|"stepper"|"check"|"cycle"|"profile"|"dropdown"|"edit"|"ignored"|
+--   CharSettings.ROWS        the rows in order: { kind = "section"|"stepper"|"check"|"cycle"|"profile"|"dropdown"|"edit"|"ignored"|"dismissed"|
 --                            "buttons", label, key? (prefs key; with char = true an ns.Char() key), source? (prefs.src kind; a
 --                            check row is on unless that source is Never), weights? (the "profile" row, Stat weights: the
 --                            current spec's ns.StatWeights choice), options? (a list, or fn() -> list), text? (a profile or
 --                            dropdown row's words for its values, a table or fn(v) -> string; others show as they are),
---                            min?, max?, default?, value?(v) -> text, help? (text, or fn(data) -> text) }.
+--                            min?, max?, step? (1), default?, value?(v) -> text, help? (text, or fn(data) -> text), tipsOn? (shown only
+--                            while prefs.tips is not "off": the "When to tip" rows) }.
 --                            The edit row ("Edit weights") opens the weights editor in the same list. A dropdown row is a
 --                            profile row shown as a dropdown: a click (pad A) opens one shared popup of its options, the
 --                            active one ticked; pad left/right step it like a profile row.
 --   CharSettings.Build(host, actions)  fills host with the list; actions = { help(owner, label, text) }.
---   CharSettings.Rows(ignored, open)  pure: ROWS, and under the "ignored" row while open one { kind = "restore", itemID }
---                            per hidden item (lowest id first) and a { kind = "restoreAll" } row.
+--   CharSettings.Rows(ignored, open, tipsOff?)  pure: ROWS (without the tipsOn rows when tipsOff), and under the "ignored"
+--                            row while open one { kind = "restore", itemID } per hidden item (lowest id first) and a
+--                            { kind = "restoreAll" } row.
 --   CharSettings.EditorRows(class, specKey)  the weights editor: a section "Stat weights · <spec label>", the Stat weights
 --                            row, one { kind = "weight", stat, specKey } per StatWeights.Keys stat (Default: the number,
 --                            read-only; a custom profile: an edit box, 0..20, saved on Enter or focus loss), then
@@ -20,7 +22,7 @@
 --                            and { kind = "editButtons" } (Delete for a custom profile, Back), or { kind = "confirmDelete" }.
 --   CharSettings.Popup()     the Import/Export box (own frame on UIParent, DIALOG); nil before its first use.
 --   CharSettings.Back() -> bool  closes the editor back to the settings list; false when it was not open (pad B).
---   CharSettings.PadStep(row, value, dir) -> value  pure: a stepper's value moved by dir (-1 | 1) and clamped to min..max,
+--   CharSettings.PadStep(row, value, dir) -> value  pure: a stepper's value moved by dir (-1 | 1) times its step and clamped to min..max,
 --                            a cycle's value moved by dir through its options (default the source prefs), wrapping.
 --   CharSettings.PadNodes()  the pad nodes (UI/Pad.lua) of the visible rows; {} before Build.
 local _, ns = ...
@@ -29,7 +31,7 @@ ns.CharSettings = CharSettings
 
 local NONE = {}
 local HEIGHT = {
-	section = 28, stepper = 30, check = 30, cycle = 26, profile = 26, dropdown = 30, edit = 30, buttons = 34, editButtons = 34, ignored = 30, restore = 26, restoreAll = 30,
+	section = 28, stepper = 30, check = 30, cycle = 26, profile = 26, dropdown = 30, edit = 30, buttons = 34, editButtons = 34, ignored = 30, dismissed = 30, restore = 26, restoreAll = 30,
 	weight = 26, weightButtons = 34, confirmDelete = 34,
 }
 local CYCLE = { "prefer", "normal", "avoid", "never" }
@@ -103,11 +105,41 @@ local function setText(v)
 end
 
 local ROWS = {
+	{ kind = "section", label = "Herald Tips" },
+	{
+		kind = "dropdown", label = "Tips", key = "tips", default = "casual", options = { "off", "casual", "detailed" }, text = { off = "Off", casual = "Casual", detailed = "Detailed" },
+		help = "Off: no tips, no alerts. Casual: a tip every few levels and when a new dungeon opens for you; only upgrades that are easy to get. Detailed: every level and every new zone, exact gains per slot with item links in chat. Never in combat, dungeons or battlegrounds.",
+	},
+	{ kind = "check", label = "Dungeon tips", key = "tipDungeon", default = true, tipsOn = true, help = "Tips when a dungeon opens for your level and has upgrades for you." },
+	{ kind = "check", label = "Quest tips", key = "tipQuest", default = true, tipsOn = true, help = "Tips for easy quest rewards." },
+	{ kind = "check", label = "Vendor and Auction House tips", key = "tipBuy", default = true, tipsOn = true, help = "Tips for upgrades you can buy." },
+	{ kind = "check", label = "Bag and bank tips", key = "tipNow", default = true, tipsOn = true, help = "Tips for upgrades you already own." },
+	{
+		kind = "dismissed", label = "Dismissed tips", tipsOn = true,
+		help = function()
+			local names = ns.Tips and ns.Tips.Dismissed() or {}
+			local shown = {}
+			for _, name in ipairs(names) do if name ~= "" and #shown < 12 then shown[#shown + 1] = name end end
+			local more = #names - #shown
+			local list = #shown > 0 and "\n\n" .. table.concat(shown, "\n") .. (more > 0 and "\n+" .. more .. " more" or "") or ""
+			return "Dungeons and tips you dismissed with an X in the Tips view. Clear brings them all back." .. list
+		end,
+	},
+	{ kind = "section", label = "When to tip", tipsOn = true },
+	{ kind = "check", label = "Level up", key = "tipOnLevel", default = true, tipsOn = true },
+	{ kind = "check", label = "New zone", key = "tipOnZone", default = true, tipsOn = true, help = "Once per zone, only zones at your level. Zones above you wait until you are ready." },
+	{ kind = "check", label = "After a few deaths", key = "tipOnDeath", default = true, tipsOn = true, help = "After 3 deaths in 30 minutes outdoors." },
+	{ kind = "check", label = "Leaving a dungeon", key = "tipOnLeave", default = true, tipsOn = true },
+	{ kind = "check", label = "Outgrown gear", key = "tipOutgrown", default = true, tipsOn = true, help = "When a slot falls 10 or more levels behind." },
 	{ kind = "section", label = "General" },
 	{ kind = "stepper", label = "Upgrades per slot", key = "perSlot", min = 1, max = 10, default = 3, help = "How many upgrades each slot lists." },
 	{ kind = "stepper", label = "Show upgrades ahead", key = "ahead", min = 0, max = 5, default = 0, value = aheadText, help = "Also list upgrades you can wear up to this many levels above you." },
 	{ kind = "stepper", label = "Max effort", key = "maxEffort", min = 1, max = 5, default = 5, value = effortText, help = "Hides anything harder to get than this." },
 	{ kind = "stepper", label = "Slot is behind after", key = "behind", min = 3, max = 20, default = 8, value = function(v) return v .. " levels" end, help = "Marks a slot when its item is this many levels under you." },
+	{
+		kind = "stepper", label = "Good until: next upgrade", key = "tipReplace", min = 10, max = 50, step = 5, default = 15, value = function(v) return "+" .. v .. "%" end,
+		help = "Tooltips and tips: \"Good until ~L34\" is the first level where a new item at least this much better can be got.",
+	},
 	{ kind = "check", label = "Alert when a tracked item is here", key = "alertZone", default = true, help = "Says so once when you enter a zone where a tracked item can be got." },
 	{ kind = "check", label = "Extra survival (Stamina, armor)", key = "solo", help = "Values Stamina and armor more while levelling, for safer pulls." },
 	WEIGHTS_ROW,
@@ -177,12 +209,12 @@ function CharSettings.EditorRows(class, specKey)
 	return out
 end
 
-function CharSettings.Rows(ignored, showing)
+function CharSettings.Rows(ignored, showing, tipsOff)
 	local ids, out = {}, {}
 	for id in pairs(ignored) do ids[#ids + 1] = id end
 	table.sort(ids)
 	for _, data in ipairs(ROWS) do
-		out[#out + 1] = data
+		if not (tipsOff and data.tipsOn) then out[#out + 1] = data end
 		if data.kind == "ignored" and showing and ids[1] then
 			for _, id in ipairs(ids) do out[#out + 1] = { kind = "restore", itemID = id } end
 			out[#out + 1] = { kind = "restoreAll" }
@@ -230,7 +262,7 @@ local function set(data, v)
 end
 
 local function rows()
-	if not editing then return CharSettings.Rows(ns.Suggest.Ignored(), open) end
+	if not editing then return CharSettings.Rows(ns.Suggest.Ignored(), open, ns.db.prefs.tips == "off") end
 
 	local _, class = UnitClass("player")
 	return CharSettings.EditorRows(class, ns.Spec.Current())
@@ -402,6 +434,12 @@ local function restore(button)
 	refill()
 end
 
+local function clearDismissed()
+	PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+	ns.Tips.Undismiss()
+	refill()
+end
+
 local function restoreAll()
 	PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
 	local ids = {}
@@ -450,7 +488,7 @@ local function valueText(data, v)
 end
 
 function CharSettings.PadStep(data, v, dir)
-	if not CYCLES[data.kind] then return math.max(data.min, math.min(data.max, v + dir)) end
+	if not CYCLES[data.kind] then return math.max(data.min, math.min(data.max, v + dir * (data.step or 1))) end
 
 	local list = optionsOf(data)
 	local at = data.options and 1 or 2
@@ -463,6 +501,8 @@ local function step(arrow)
 	local data = row.data
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
 	set(data, CharSettings.PadStep(data, get(data), arrow.dir))
+	-- The "When to tip" rows come and go with this one.
+	if data.key == "tips" then return refill() end
 	if row.data == data then init(row, data) end
 end
 
@@ -721,6 +761,8 @@ local function build(row)
 	row.item:SetPoint("RIGHT", row.restore, "LEFT", -6, 0)
 	row.all = makeButton(row, "Restore all", "Shows every hidden item in the suggestions again.", restoreAll)
 	row.all:SetPoint("RIGHT", -8, 0)
+	row.clear = makeButton(row, "Clear", "Brings every dismissed tip and dungeon back.", clearDismissed)
+	row.clear:SetPoint("RIGHT", -8, 0)
 	row.edit = makeButton(row, "Edit", "Change how much each stat counts for your spec.", openEditor)
 	row.edit:SetPoint("RIGHT", -8, 0)
 	row.back = makeButton(row, BACK or "Back", "Back to the settings.", CharSettings.Back)
@@ -759,9 +801,10 @@ init = function(row, data)
 	row.band:SetShown(kind == "section")
 	row.heading:SetShown(kind == "section")
 	row.heading:SetText(data.label or "")
-	row.label:SetShown(stepped or kind == "check" or kind == "ignored" or kind == "edit" or weight or kind == "confirmDelete")
+	row.label:SetShown(stepped or kind == "check" or kind == "ignored" or kind == "dismissed" or kind == "edit" or weight or kind == "confirmDelete")
 	row.label:SetText(kind == "confirmDelete" and "Delete this profile?" or data.label or "")
 	row.show:SetShown(kind == "ignored")
+	row.clear:SetShown(kind == "dismissed")
 	row.restore:SetShown(kind == "restore")
 	row.item:SetShown(kind == "restore")
 	row.all:SetShown(kind == "restoreAll")
@@ -791,6 +834,11 @@ init = function(row, data)
 		row.label:SetText(string.format("%s (%d)", data.label, n))
 		row.show:SetText(open and n > 0 and (HIDE or "Hide") or (SHOW or "Show"))
 		row.show:SetEnabled(n > 0)
+	end
+	if kind == "dismissed" then
+		local n = ns.Tips and #ns.Tips.Dismissed() or 0
+		row.label:SetText(string.format("%s (%d)", data.label, n))
+		row.clear:SetEnabled(n > 0)
 	end
 	if kind == "restore" then ns.CharPage.SetName(row.item, data.itemID, function() if row.data == data then init(row, data) end end) end
 	row.prev:SetShown(arrows)
@@ -856,6 +904,8 @@ function CharSettings.PadNodes()
 			add(row, key, function() row.check:Click() end)
 		elseif kind == "ignored" then
 			add(row, key, function() if row.show:IsEnabled() then toggleIgnored() end end)
+		elseif kind == "dismissed" then
+			add(row, key, function() if row.clear:IsEnabled() then clearDismissed() end end)
 		elseif kind == "restore" then
 			add(row, key, function() restore(row.restore) end)
 		elseif kind == "restoreAll" then

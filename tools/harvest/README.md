@@ -54,6 +54,14 @@ One line per item, sorted by id, tab separated, no header:
 
 `lua tools/harvest-ids.lua <wago-hotfix dir>` rewrites `GearHerald_Dev/Ids.lua` from the hotfix-applied `Item` table (armor and weapons with an equippable slot, bags and ammo excluded). Rerun it when the wago download is refreshed.
 
+## Before a new build is harvested
+
+```bash
+python3 -I tools/harvest/carry.py <old wago-hotfix dir> <new wago-hotfix dir>
+```
+
+Writes `tools/harvest/wowf-<new build>.carried.tsv`: the last harvest without the items that are new or changed. `tools/build-data.lua` reads it only while there is no real harvest of that build; delete it when you import one.
+
 ## Check
 
 ```bash

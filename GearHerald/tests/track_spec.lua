@@ -391,4 +391,56 @@ assert(P.said("Press C to open Gear Herald") and #calls == 0, "asks for C, opens
 assert(not P.said("no longer"))
 assert(#calls == 0, "never ToggleCharacter / ShowUIPanel")
 
+-- Random suffixes: only an upgrade roll ends the entry. Chest 50 rolls (average 10 Agility); a Rogue wears 5 Agility.
+do
+	local count, on, held = 0, false, {}
+	local R = dofile(here .. "/wow.lua")(here .. "/..", { class = "ROGUE", level = 20, item = {
+		GetItemInfo = function() return nil end, RequestLoadItemDataByID = function() end,
+		GetItemCount = function() return count end, IsEquippedItem = function() return on end,
+	}, items = { [50] = { slot = 5, cls = 4, sub = 2, rl = 10, rs = true, stats = {}, rsMean = { agi = 10 }, src = { { t = "drop", id = 1 } } } } })
+	assert(loadfile(here .. "/../Track.lua"))("GearHerald", R.ns)
+	R.login()
+	local n, S = R.ns, R.ns.Score
+	local T, toasts = n.Track, {}
+	n.On("EG_GEAR_OBTAINED", function(_, e) toasts[#toasts + 1] = e.gainText end)
+	local function chest(link) return { itemID = 50, link = link, slot = 5, cls = 4, sub = 2, rl = 10, stats = { agi = tonumber(link:match("roll(%d+)")) or 10 } } end
+	local equipped = { [5] = { itemID = 1, slot = 5, stats = { agi = 5 } } }
+	S.FromLink = function(link) return chest(link), true end
+	S.Equipped = function() return equipped end
+	n.Suggest.Bags = function() return held end
+	local env
+	local function pct(link) return ("+%d%%"):format(math.floor(S.ForLink(link).gain + 0.5)) end
+	n.CharDetail = { Env = function() return { count = function() return count end, equipped = function() return on end } end, Steps = function(_, _, e) env = e return { steps = {} } end }
+	local function got(...)
+		held = {}
+		for i, link in ipairs({ ... }) do held[i] = chest(link) end
+		count = #held
+		n.Fire("EG_BAGS_CHANGED")
+	end
+
+	got("roll4")
+	assert(T.Add(row(50, 5)) == true, "a bad roll in the bags does not stop tracking another")
+	got("roll4")
+	assert(T.Has(50) and #toasts == 0, "a bad roll: still tracked, no toast")
+	local b = T.Blocks()[1]
+	assert(not b.owned and not b.complete and not b.stale and b.gainText == "5 " .. pct("item:50"), "judged as not owned, by the average roll: " .. b.gainText)
+	assert(env.count(50) == 0 and env.count(51) == 1 and env.equipped(50) == false, "its steps too")
+	n.Spec.Set("assa")
+	got("roll4", "roll20")
+	assert(T.Has(50, "combat") and #toasts == 0, "another spec's entry waits for that spec")
+	n.Spec.Set("combat")
+	assert(not T.Has(50) and #toasts == 1 and toasts[1] == "5 " .. pct("roll20"), "the good roll ends it, with its own gain: " .. tostring(toasts[1]))
+	assert(select(2, T.Add(row(50, 5))) == "owned")
+
+	-- Worn: a roll the average would beat keeps the entry, a good one ends it.
+	held, count = {}, 0
+	T.Add(row(50, 5))
+	equipped, count, on = { [5] = chest("roll4") }, 1, true
+	R.fire("PLAYER_EQUIPMENT_CHANGED", 5)
+	assert(T.Has(50) and not T.Blocks()[1].equipped, "a bad roll worn")
+	equipped = { [5] = chest("roll20") }
+	R.fire("PLAYER_EQUIPMENT_CHANGED", 5)
+	assert(not T.Has(50) and #toasts == 2, "a good roll worn")
+end
+
 io.stdout:write("track_spec: all checks passed\n")

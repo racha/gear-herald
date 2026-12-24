@@ -54,11 +54,19 @@ end
 
 local function itemName(id) return (C_Item.GetItemInfo(id)) end
 
--- An empty slot has nothing to measure a percentage against; the sort still uses row.gain.
-function ns.AHGainText(row) return row.empty and "New" or string.format("+%d%%", math.floor(row.gain + 0.5)) end
+-- An empty slot has nothing to measure a percentage against; an unrolled random suffix shows its best roll ("≤31%"). The
+-- sort still uses row.gain.
+function ns.AHGainText(row)
+	local lo, hi = row.lo, row.hi
+	if row.empty then return "New" end
+	if hi and math.floor(lo + 0.5) ~= math.floor(hi + 0.5) then return "≤" .. math.floor(hi + 0.5) .. "%" end
+	return string.format("+%d%%", math.floor(row.gain + 0.5))
+end
+
+local function keyOf(row) return row.itemID .. ":" .. row.slot end
 
 local function selectedRow()
-	for _, row in ipairs(view.rows) do if row.itemID == view.selected then return row end end
+	for _, row in ipairs(view.rows) do if keyOf(row) == view.selected then return row end end
 end
 
 function AHTab.PadSort(sort, column)
@@ -174,7 +182,7 @@ local function buildRow(row)
 	row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	row:SetScript("OnClick", function(self)
 		if ns.ItemClick(self.data.itemID, self.data.link) then return end
-		view.selected = self.data.itemID
+		view.selected = keyOf(self.data)
 		refreshList()
 	end)
 end
@@ -192,7 +200,7 @@ local function initRow(row, data)
 	row.name:SetTextColor(qualityColor(quality))
 	row.level:SetText(data.rl > 0 and tostring(data.rl) or "")
 	row.gain:SetText(ns.AHGainText(data))
-	row.selected:SetShown(data.itemID == view.selected)
+	row.selected:SetShown(keyOf(data) == view.selected)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -451,7 +459,7 @@ local function padNodes()
 	for _, column in ipairs(COLUMNS) do list[#list + 1] = { region = page.headers[column], key = "header:" .. column } end
 	page.box:ForEachFrame(function(row)
 		local data = row.data
-		if data then list[#list + 1] = { region = row, key = data.itemID .. ":" .. data.slot, box = page.box, index = row:GetElementDataIndex() } end
+		if data then list[#list + 1] = { region = row, key = keyOf(data), box = page.box, index = row:GetElementDataIndex() } end
 	end)
 	list[#list + 1] = { region = page.search, key = "search" }
 	list[#list + 1] = { region = page.scan, key = "scan" }
@@ -549,6 +557,8 @@ local function makeTab(text)
 	return t
 end
 
+local function tabGlyph() if Pad.On() then Pad.Glyph(tab.padGlyph, "PADRSTICK") else tab.padGlyph:Hide() end end
+
 local function setup()
 	local AHF = AuctionHouseFrame
 	if not (AHF and AHF:IsShown()) then return end
@@ -585,7 +595,7 @@ local function setup()
 	syncLevels()
 	placeTab()
 	PanelTemplates_DeselectTab(tab)
-	if Pad.On() then Pad.Glyph(tab.padGlyph, "PADRSTICK") else tab.padGlyph:Hide() end
+	tabGlyph()
 	if not page:IsShown() then Pad.Push(opener) end
 	ns.debug("ah: tab %s level %d, last Blizzard tab %s level %d, AH level %d", rect(tab), tab:GetFrameLevel(), rect(last), last:GetFrameLevel(), AHF:GetFrameLevel())
 	ns.debug("ah: layers %s", layers())
@@ -612,12 +622,15 @@ ns.On("AUCTION_HOUSE_CLOSED", function()
 	tabHolder:Hide()
 end)
 
--- Pad.Push is a no-op with the Gamepad UI off, so a page opened before it was turned on has no layer yet.
+-- Pad.Push is a no-op with the Gamepad UI off, so a page or tab shown before it was turned on has no layer yet.
 ns.On("EG_PAD_CHANGED", function()
-	if not (page and page:IsShown()) then return end
+	if not padLayer then return end
 
 	Pad.Pop(padLayer)
-	Pad.Push(padLayer)
+	Pad.Pop(opener)
+	tabGlyph()
+	if page:IsShown() then return Pad.Push(padLayer) end
+	if tabHolder:IsShown() then Pad.Push(opener) end
 end)
 
 ns.On("EG_AH_PROGRESS", function(n, total, name)
@@ -628,6 +641,29 @@ end)
 ns.On("EG_AH_SCANNED", function()
 	view.progress = nil
 	if page and page:IsShown() then rebuild() end
+end)
+
+-- One rebuild a frame, however many of these arrive together (an equip fires gear and bags).
+local rebuildPending
+local function rebuildSoon()
+	if rebuildPending or not (page and page:IsShown()) then return end
+
+	rebuildPending = true
+	C_Timer.After(0, function()
+		rebuildPending = false
+		if page:IsShown() then rebuild() end
+	end)
+end
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_BAGS_CHANGED", "EG_SPEC_CHANGED", "EG_PREFS_CHANGED", "PLAYER_LEVEL_UP", "EG_BANK_CHANGED", "SKILL_LINES_CHANGED" }) do ns.On(event, rebuildSoon) end
+-- A failed load fires EG_ITEMS_LOADED too, and scoring asks for the item again: following it would go round without end. So
+-- only one after an item that did land counts.
+local landed = false
+ns.On("ITEM_DATA_LOAD_RESULT", function(_, ok) if ok then landed = true end end)
+ns.On("EG_ITEMS_LOADED", function()
+	if not landed then return end
+
+	landed = false
+	rebuildSoon()
 end)
 
 local infoPending

@@ -13,9 +13,11 @@
 --   Guide.Start()                 the tour from the start, without the welcome; /gh tour and the settings Tour button.
 --   Guide.Welcome(auto)           shows the welcome card; auto also skips What's new for this session.
 --   Guide.Stop()                  hides the callout and ends the tour.
+--   Guide.Running()               true while the tour is on.
 --   Guide.PadKey(key, i, n, advance)  pure: "next" | "done" | "back" | "close" | nil (the press passes) for a pad key
 --                                 on step i of n; A waits on an advance = "page" step, Back from the step the Back button shows.
 --   db.guide = { done = true }    set when the welcome closes by any route; per account, the tour position is not kept.
+--   EG_GUIDE_DONE                 fired when the welcome closes without Show me and when the tour ends or stops.
 local _, ns = ...
 
 local AUTO_DELAY, RETRY_DELAY, TICK = 2, 2, 0.2
@@ -313,7 +315,10 @@ function Guide.Stop()
 	index, shownIndex, shownFrame = nil, nil, nil
 	if driver then driver:SetScript("OnUpdate", nil) end
 	if box then box:Hide() end
+	ns.Fire("EG_GUIDE_DONE")
 end
+
+function Guide.Running() return index ~= nil end
 
 function ns.commands.tour() Guide.Start() end
 
@@ -327,6 +332,7 @@ local function close(how)
 	window:Hide()
 	if how == "show" then return Guide.Start() end
 	ns.log(L.HINT)
+	ns.Fire("EG_GUIDE_DONE")
 end
 
 -- Escape is taken by the window itself (no global close list), every other key passes through.

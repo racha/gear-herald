@@ -6,23 +6,28 @@
 -- UpgradeIcon is never shown. Refreshed from hooksecurefunc hooks (each
 -- body in pcall), our events, and a read-only poll of the AH and loot ScrollBoxes. Textures only, so combat is fine.
 --   Arrows.Upgrade(v)                pure: a Score.ForLink verdict is worth an arrow (wearable now and an upgrade, or it
---                                    fills an empty slot).
+--                                    fills an empty slot, or its best random-suffix roll, verdict hi, is an upgrade).
+--   Arrows.Counts(v)                 pure: an upgrade, wearable or not. A verdict turned down for its sources alone (reason
+--                                    "source") counts too: the item is right here to take.
+--   Arrows.Later(v, level, ahead)    pure: the level a level-gated upgrade can be worn at, when that is within ahead levels, or
+--                                    10 when ahead is 0 (as the tooltip line); else nil. QuestPick and Rolls.Advice share it.
 --   Arrows.Behind(rl, level, behind) pure: "12 lv" when the worn item's required level is behind+ levels under level.
 --   Arrows.SlotMark(slot, link, level, behind)  the Character slot mark: { text, color } or nil, only when the worn item is behind;
 --                                    text from the worn entry's rl. Shown only while prefs.slotBehind (nil = off).
 --   Arrows.QuestPick(verdicts, level, ahead)  pure: the index of the single best upgrade among the reward choices
---                                    (verdicts[i] or false) and, when it can't be worn yet, the level it can. Level-gated
---                                    choices count within ahead levels, or 10 when ahead is 0 (as the tooltip line).
+--                                    (verdicts[i] or false) and, when it can't be worn yet, the level it can (Later).
 --   Arrows.AHVerdict(index, results, verdictFor, linkFor)  pure: the verdict for a browse row's element data (an index
 --                                    into the browse results): verdictFor(itemID), or for a random-suffix row
 --                                    verdictFor(linkFor(itemKey)) so the rolled stats count; nil for a bad index, a suffix
 --                                    row without a link or an unknown item.
 --   Arrows.AHMark(v)                 pure: an AH browse row's mark for its verdict, nil when not an upgrade: the gain
---                                    ("+12%", "New", at most "+99%") in small green numbers left of the row icon.
+--                                    ("+12%", "New", at most "+99%"; "≤31%" for an unrolled random suffix's best roll) in
+--                                    small green numbers left of the row icon.
 --   Arrows.Place(corner, size)       pure: the arrow's point, width and height for prefs.arrowCorner ("TOPLEFT" |
 --                                    "TOPRIGHT" | "BOTTOMLEFT", else bottom left) and prefs.arrowSize ("normal" 20×22 |
 --                                    "small" 14×15, else normal). Every overlay moves at once on EG_PREFS_CHANGED.
 --   Arrows.IsUpgrade(link)           true or false for an item link, nil while the item loads (EG_ITEMS_LOADED refreshes).
+--                                    An item in Suggest.Ignored gets no mark on any surface.
 --   Arrows.Mark(group, button, link, anchor?)  another bag addon's button (UI/BagAddons.lua): our arrow on it for an
 --                                    upgrade, else hidden; nothing while prefs.arrows is off. hideGroup reaches it too.
 --   Arrows.OnRefresh(fn)             fn() after every refresh and when prefs.arrows turns off, so other bag addons redraw.
@@ -44,10 +49,25 @@ local AH_FONT, AH_MAX = "NumberFont_Shadow_Tiny", 99
 -- Normal is the bags-greenarrow atlas size of Blizzard's own bag UpgradeIcon.
 local CORNERS, SIZES = { TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true }, { normal = { 20, 22 }, small = { 14, 15 } }
 
+local function better(v)
+	local gain = v.gain or 0
+	return (v.empty == true and gain > 0) or math.max(v.reason == "source" and gain or 0, v.hi or 0) >= ns.Score.THRESHOLD
+end
+
+function Arrows.Counts(v) return v.upgrade == true or (v.reason == "source" and better(v)) end
+
 function Arrows.Upgrade(v)
 	if not v or not v.canUse then return false end
 
-	return v.upgrade == true or (v.empty == true and (v.gain or 0) > 0)
+	return v.upgrade == true or better(v)
+end
+
+-- "source" replaces "level" as the reason, but keeps fromLevel.
+function Arrows.Later(v, level, ahead)
+	if not v or v.canUse or not (v.fromLevel and level and Arrows.Counts(v)) then return nil end
+
+	local window = (ahead or 0) > 0 and ahead or SOON
+	return v.fromLevel - level <= window and v.fromLevel or nil
 end
 
 function Arrows.Place(corner, size)
@@ -82,18 +102,16 @@ end
 function Arrows.AHMark(v)
 	if not Arrows.Upgrade(v) then return nil end
 
-	return { text = ns.AHGainText({ gain = math.min(v.gain or 0, AH_MAX), empty = v.empty }), color = "GREEN_FONT_COLOR", font = AH_FONT, at = "RIGHT", rel = "LEFT", x = -2 }
+	return { text = ns.AHGainText({ gain = math.min(v.gain or 0, AH_MAX), empty = v.empty, lo = v.lo, hi = v.hi and math.min(v.hi, AH_MAX) }), color = "GREEN_FONT_COLOR", font = AH_FONT, at = "RIGHT", rel = "LEFT", x = -2 }
 end
 
 function Arrows.QuestPick(verdicts, level, ahead)
-	local window = (ahead or 0) > 0 and ahead or SOON
 	local pick, best, soon
 	for i, v in ipairs(verdicts) do
-		local now = Arrows.Upgrade(v)
-		local later = v and not v.canUse and v.reason == "level" and v.upgrade and v.fromLevel and v.fromLevel - level <= window
+		local now, later = Arrows.Upgrade(v), Arrows.Later(v, level, ahead)
 		local gain = (now or later) and v.gain
 		-- A tie goes to the choice you can wear today.
-		if gain and (not pick or gain > best or (gain == best and now and soon)) then pick, best, soon = i, gain, not now and v.fromLevel or nil end
+		if gain and (not pick or gain > best or (gain == best and now and soon)) then pick, best, soon = i, gain, later end
 	end
 	return pick, soon
 end
@@ -113,32 +131,46 @@ end
 -- Live verdicts
 
 local pending = false
+-- [itemID] = true once its load was asked for, by the event-drawn places and by the AH and loot polls; a failed load stays,
+-- so the refresh it fires (or the next poll) can't ask again in a loop.
+local asked, askedPoll = {}, {}
+
+-- The polls look again by themselves. Suggest.Load's EG_ITEMS_LOADED would drop every cache each time the AH scrolls.
+local function request(id, polled)
+	local list = polled and askedPoll or asked
+	if list[id] then return end
+
+	list[id] = true
+	if not polled then return ns.Suggest.Load(id) end
+	if C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+end
 
 -- Not cached yet = nothing: an uncached item has no required level and would read as wearable at any level.
-local function verdict(link)
+local function verdict(link, polled)
 	if type(link) ~= "string" or ns.Secret(link) then return nil end
+
+	local id = tonumber(link:match("item:(%d+)"))
+	if id and ns.Suggest.Ignored()[id] then return nil end
 
 	local name, full = C_Item.GetItemInfo(link)
 	if ns.Secret(name) or ns.Secret(full) then return nil end
 	if not name then
 		pending = true
+		if id then request(id, polled) end
 		return nil, true
 	end
 
+	if id then asked[id], askedPoll[id] = nil, nil end
 	return ns.Score.ForLink(type(full) == "string" and full or link)
 end
 
--- An itemID, or a suffix row's link.
+-- An AH row's itemID, or a suffix row's link.
 local function itemVerdict(item)
-	if type(item) == "string" then return verdict(item) end
-	if type(item) ~= "number" then return nil end
-
-	local v, waiting = verdict("item:" .. item)
-	if waiting and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(item) end
-	return v
+	-- Parenthesised: the verdict alone, without its waiting flag.
+	return (verdict(type(item) == "number" and "item:" .. item or item, true))
 end
 
-local function upgradeMark(link) return Arrows.Upgrade(verdict(link)) and UP or nil end
+local function upgradeMark(link, polled) return Arrows.Upgrade(verdict(link, polled)) and UP or nil end
 
 function Arrows.IsUpgrade(link)
 	local v, waiting = verdict(link)
@@ -391,7 +423,7 @@ local function lootPoll()
 	for _, frame in ipairs(frames) do
 		local data = frame:GetElementData()
 		local slot, button = type(data) == "table" and data.slotIndex, frame.Item
-		if button and type(slot) == "number" then show("loot", button, nil, upgradeMark(GetLootSlotLink(slot))) end
+		if button and type(slot) == "number" then show("loot", button, nil, upgradeMark(GetLootSlotLink(slot), true)) end
 	end
 	lootSig = not pending and sig or nil
 end

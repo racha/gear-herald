@@ -9,7 +9,7 @@
 --                            it: skill <= min(300, 5 x level) for an enchanter's spell, rl <= level for an item. Value =
 --                            Score.Value of the stats plus weapon damage as DPS (wdmg / the worn weapon's speed). ctx defaults
 --                            to Suggest.Context() (playerLevel, else level, and class), st to Score.State(); capped stats count
---                            on top of the real totals, the worn item's own rating kept. With both defaulted, cached per slot
+--                            on top of the real totals less the current enchant's, the worn item's own rating kept. With both defaulted, cached per slot
 --                            until Suggest's cache would clear (gear, spec, level, bags, ratings, prefs, AH scan, loaded items,
 --                            zone, turned-in quest).
 local _, ns = ...
@@ -69,6 +69,10 @@ local function best(slot, ctx, st)
 	local current, now = Enchant.Of(worn.link), 0
 	if current then
 		local e = ns.Enchants[current]
+		-- The new enchant replaces this one, so its rating is not in the totals either is measured on.
+		local totals = {}
+		for k, v in pairs(st.totals or NONE) do totals[k] = v - ((e and e.stats or NONE)[k] or 0) end
+		st.totals = totals
 		now = e and value(e, worn, st, slot)
 		if not now then return nil end
 	end

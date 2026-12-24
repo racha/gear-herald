@@ -222,6 +222,18 @@ local BUDGET_SLOT = {
 }
 local function budgetColumn(q) return q >= 4 and "Epic" or q == 3 and "Superior" or "Good" end
 
+-- Equip effects that are no permanent stat are marked partial: aura text naming a kind of area ("In a Snowy area, ...", also the
+-- extra half of a "doubled in Snowy areas" bonus), or the off hand as the spell's only weapon (SpellEquippedItems inventory
+-- types; tools/fx values that one). A do block: the main chunk is at Lua's 200-local limit.
+do
+	local PARTIAL = { area = "^%s*In an? ", offHand = 1 << 22 }
+	local spells, equipped = loadCsv("Spell", nil, HOTFIX), groupBy(loadCsv("SpellEquippedItems", nil, HOTFIX), "SpellID")
+	for _, e in pairs(wEffects) do
+		local s, q = spells[e.SpellID], (equipped[e.SpellID] or {})[1]
+		if e.TriggerType == 1 and (s and tostring(s.AuraDescription_lang):find(PARTIAL.area) or q and q.EquippedItemInvTypes == PARTIAL.offHand) then e.partial = true end
+	end
+end
+
 local fxMissing = {}
 local function noteFx(what) fxMissing[what] = (fxMissing[what] or 0) + 1 end
 
@@ -234,6 +246,8 @@ end
 -- spell damage aura is damage only (spdmg) unless a healing aura of the same amount makes it "damage and healing" (sp), and
 -- a ranged attack power aura beside an equal melee one is the generic "+N Attack Power" line (ap only), as the client lists them.
 local function auraStats(effects, valueOf, stats, note, split)
+	-- Aura 189 (combat ratings), by its mask of rating indexes (crit: melee, ranged and spell). Its points are rating already.
+	local RATING_MASK = { [16] = "block", [224] = "hit", [1792] = "crit", [8388608] = "expertise" }
 	local best, fx = {}, false
 	note = note or noteFx
 	for _, e in ipairs(effects) do
@@ -248,8 +262,8 @@ local function auraStats(effects, valueOf, stats, note, split)
 			elseif aura == 22 and misc == 1 then
 				key = "armor"
 			else
-				key = AURA[aura]
-				if key and PCT_RATING[key] and v < 10 then v = v * PCT_RATING[key] end
+				key = aura == 189 and RATING_MASK[misc] or AURA[aura]
+				if key and aura ~= 189 and PCT_RATING[key] and v < 10 then v = v * PCT_RATING[key] end
 			end
 			if key then
 				if v > (best[key] or 0) then best[key] = v end
@@ -283,7 +297,8 @@ local ARMOR_COLS = { { "Cloth", "Clothmodifier" }, { "Leather", "Leathermodifier
 local function foreverArmor(sub, inv, il, q)
 	if sub == 6 then return armorShield[il] and armorShield[il]["Quality_" .. q] end
 	local col = ARMOR_COLS[inv == 16 and 1 or sub]
-	local loc, total, qual = armorLoc[inv], armorTotal[il], armorQuality[il]
+	-- A robe (20) has a table row of zeros; the client gives it chest armor.
+	local loc, total, qual = armorLoc[inv == 20 and 5 or inv], armorTotal[il], armorQuality[il]
 	if not col or not loc or not total or not qual then return nil end
 	return round(total[col[1]] * loc[col[2]] * qual["Qualitymod_" .. q])
 end
@@ -307,21 +322,35 @@ local function foreverStats(r, cls, sub)
 	end
 	if cls == 4 then addStat(stats, "armor", foreverArmor(sub, inv, il, q)) end
 	if cls == 2 and r.ItemDelay > 0 then
+		local t2h, t1h = inv == 17, inv == 13 or inv == 21 or inv == 22
 		local tbl = damage[weaponTable(sub, inv, (r.Flags_1 & 0x200) ~= 0)][il]
 		if tbl then
 			spd = r.ItemDelay / 1000
 			local d, dv = tbl["Quality_" .. q] * spd, r.DmgVariance
+			-- Reduced caster damage (Flags_4 0x100): the shares wowsims-forever fitted to tooltips (R-0029), in no client table.
+			if r.Flags_4 & 0x100 ~= 0 and (t2h or t1h) then d = d * (t2h and 29 / 39 or 2 / 3) end
 			dps = (floor(d * (1 - dv / 2)) + floor(d * (1 + dv / 2) + 0.5)) / 2 / spd
 		end
 	end
-	local effects = {}
+	-- Caster weapons carry spell power (Flags_4 0x200) or healing (0x400) no stat slot states: the "of Magic" and "of Healing"
+	-- shares of the budget's first column (wowsims-forever EV-0112).
+	if budgetRow and r.Flags_4 & 0x600 ~= 0 then
+		local budget = budgetRow[budgetColumn(q) .. "_0"]
+		local heal = r.Flags_4 & 0x400 ~= 0 and 37600 * budget // 10000
+		addStat(stats, heal and "heal" or "sp", heal or 20000 * budget // 10000)
+		if heal then addStat(stats, "spdmg", heal // 3) end
+	end
+	local effects, partial = {}, {}
 	for _, link in ipairs(wItemEffects[r.ID] or {}) do
 		local e = wEffects[link.ItemEffectID]
 		if e and e.TriggerType == 1 then
-			for _, se in ipairs(wSpellEffects[e.SpellID] or {}) do effects[#effects + 1] = se end
+			local list = e.partial and partial or effects
+			for _, se in ipairs(wSpellEffects[e.SpellID] or {}) do list[#list + 1] = se end
 		end
 	end
-	if auraStats(effects, function(e) return e.EffectBasePointsF end, stats, nil, true) then fx = true end
+	local function points(e) return e.EffectBasePointsF end
+	if auraStats(effects, points, stats, nil, true) then fx = true end
+	if auraStats(partial, points, {}, nil, true) then fx = true end
 	return stats, fx, dps, spd
 end
 
@@ -903,7 +932,8 @@ local function dropSources(itemId, item, rl, bop, row)
 			local rank = npc[NK.rank] or 0
 			-- QuestieDB has no boss flag: an instance elite with one or two spawn points is treated as a boss.
 			local boss = rank == 3 or (curated and curated.boss) or (not curated and loc and loc.inst and rank >= 1 and loc.spawnCount <= 2) or nil
-			local chance = chances[npcId] and floor(chances[npcId] * 100 + 0.5) / 100
+			-- QuestieDB counts several copies per kill above 100% (Essence of Hakkar 2307%); it still drops every time.
+			local chance = chances[npcId] and math.min(100, floor(chances[npcId] * 100 + 0.5) / 100)
 			local lvl = npc[NK.maxLevel]
 			if bop and not boss and lvl and lvl > 0 and lvl + 10 < bop then
 				lowDrops = lowDrops + 1
@@ -960,7 +990,7 @@ function objectSources(itemId, item, rl, bop, row)
 		small = small or (skip and size < RANDOM_CONTAINER)
 		local obj = not skip and qObjects[objId]
 		if obj then
-			local chance = chances[objId] and floor(chances[objId] * 100 + 0.5) / 100
+			local chance = chances[objId] and math.min(100, floor(chances[objId] * 100 + 0.5) / 100)
 			if not chance or chance >= 0.5 then
 				local loc, curated = where.object(objId)
 				if curated then where.count("r10") end
@@ -1207,8 +1237,8 @@ end
 -- Harvest (tools/harvest/README.md): the game client's own answers, when a run for this build has been imported. A row the
 -- client refused (ok 0) is an item Forever does not have, and so is one in neither the Forever ItemSparse nor a loaded harvest
 -- row (Era and Season of Discovery rows the client never answered); a live required level above 1 replaces a client row's 0
--- or 1. A loaded row's stats (when the client listed any), DPS, speed and subclass replace the computed ones: Forever adds spell
--- power to caster weapons that no client table holds (Staff of Jordan +60), and its tooltip drops conditional equip spells.
+-- or 1. A loaded row's stats (when the client listed any), DPS, speed and subclass replace the computed ones: its tooltip drops conditional
+-- equip spells.
 local harvest, harvestCounts = {}, { rows = 0, refused = 0, absent = 0, absentIds = {}, rl = 0, statDiff = 0, diffIds = {}, sub = 0 }
 -- Score.lua's live reader keys, plus the ones only the data stores (spell school damage, damage-only spell power, all resistances).
 local HARVEST_STAT = {
@@ -1224,7 +1254,8 @@ local HARVEST_STAT = {
 	ITEM_MOD_FROST_DAMAGE_DONE_SHORT = "sp_frost", ITEM_MOD_SHADOW_DAMAGE_DONE_SHORT = "sp_shadow", ITEM_MOD_ARCANE_DAMAGE_DONE_SHORT = "sp_arcane",
 	ITEM_MOD_SPELL_RESISTANCE_ALL_SCHOOLS_SHORT = "res_all",
 }
-local harvestFile = io.open("tools/harvest/wowf-" .. builds.wowf .. ".tsv", "rb")
+-- Until a new build is harvested, the last harvest's rows for the items it left alone (tools/harvest/carry.py).
+local harvestFile = io.open("tools/harvest/wowf-" .. builds.wowf .. ".tsv", "rb") or io.open("tools/harvest/wowf-" .. builds.wowf .. ".carried.tsv", "rb")
 if harvestFile then
 	for line in harvestFile:lines() do
 		local f = {}
@@ -1730,7 +1761,8 @@ for npcId in pairs(needNpc) do
 		local lo, hi, rank = n[NK.minLevel], n[NK.maxLevel], n[NK.rank]
 		local sub = n[NK.subName]
 		npcs[npcId] = {
-			n = n[NK.name], sub = (sub and sub ~= "") and sub or nil, lo = lo, hi = hi ~= lo and hi or nil,
+			-- QuestieDB places some new raid mobs before it names them, and the detail panel joins the name into its text.
+			n = n[NK.name] or "A creature", sub = (sub and sub ~= "") and sub or nil, lo = lo, hi = hi ~= lo and hi or nil,
 			elite = (rank == 1 or rank == 2) or nil,
 		}
 	end

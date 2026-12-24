@@ -63,7 +63,8 @@ assert(db.lastTest.cmd == "equipped" and saved("chest [Item 1] (item:1) ") and s
 
 -- /gh why: a link with spaces in its name survives; breakdown, worn piece, verdict.
 W.slash("why " .. linkOf(2):gsub("Item 2", "Item  Two"))
-assert(saved("replaces: [Item 1]") and saved("agi +5 × 1 → +5.00"))
+local agiW = W.ns.Score.WeightsFor("ROGUE", "combat", 20).agi
+assert(saved("replaces: [Item 1]") and saved(("agi +5 × %g → %+.2f"):format(agiW, 5 * agiW)))
 assert(saved("verdict: chest ") and saved("UPGRADE"))
 W.slash("why nothing")
 assert(has("usage: /gh why"))
@@ -77,6 +78,19 @@ function GetLocale() return "deDE" end
 W.slash("selftest")
 assert(has("selftest: Gear Herald 1.0.1, locale deDE") and has("selftest: loaded Baganator, TomTom"))
 C_AddOns, GetLocale = nil, nil
+
+-- /gh tips opens the Tips view (EG_SHOW_TIPS); /gh tips reset forgets what this character was shown.
+function InCombatLockdown() return false end
+for _, file in ipairs({ "Track.lua", "Tips.lua" }) do assert(loadfile(here .. "/../" .. file))("GearHerald", W.ns) end
+local showTips = 0
+W.ns.On("EG_SHOW_TIPS", function() showTips = showTips + 1 end)
+W.slash("tips")
+assert(showTips == 1, "/gh tips")
+W.ns.Char().tips.state["quest:1"], W.ns.Char().tips.level = "gone", 20
+W.slash("tips reset")
+assert(next(W.ns.Char().tips.state) == nil and W.ns.Char().tips.level == nil and showTips == 1 and has("tips reset"), "/gh tips reset")
+W.slash("help")
+assert(has("| tips [reset|onboard]"), "help lists it")
 
 -- A damaged lastTest is dropped by the repair pass.
 GearHeraldDB = { version = 2, lastTest = "junk" }

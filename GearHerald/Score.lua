@@ -42,24 +42,29 @@
 --   Score.Pct(delta, base, level)  display % = delta / max(base, FLOOR · level).
 --   Score.Base(invType, slot, st)  the worn value a candidate for slot is measured against (weapon sets; a main-hand 1H
 --                         without dual wield replaces a whole worn 2H, with it half).
---   Score.Judge(item, st, only)  { canUse, reason, fromLevel, gain, slot, upgrade, empty, skill }. reason: "class" | "level" |
+--   Score.Range(itemID, st, only?)  lo, hi: the display % of the worst and best roll in the ns.Items entry's random-suffix
+--                         pool (its best slot of Score.SlotsFor, or only); nil without a pool, rsb or a fitting slot.
+--   Score.Judge(item, st, only)  { canUse, reason, fromLevel, gain, slot, upgrade, empty, skill, lo, hi, other }. reason: "class" | "level" |
 --                         "skill" (st.skills lacks the profession or rank of item.skill = { skillLine, rank }, or of the
 --                         ns.Items entry of item.itemID; skill is that pair) | "slot" | "spec" when not judged ("level" still has gain, slot, upgrade, empty as if wearable
 --                         now, at st.level; Score.ForLink and Suggest.For re-judge at fromLevel); "effects" (an effect without
 --                         a value yet) or "random" (unrolled suffix scored on base stats) as a note. upgrade = gain ≥
---                         Score.THRESHOLD, or any gain on an empty slot; empty = the slot holds nothing worth anything.
+--                         Score.THRESHOLD, or any gain on an empty slot; empty = the slot holds nothing worth anything. lo, hi
+--                         (Score.Range) only for an unrolled random-suffix link (item.link and item.rsMean) with a gain;
+--                         gain and upgrade stay on the pool mean. other = { slot, gain }: the second slot compared, only on a
+--                         usable verdict without lo, hi and when both slots hold an item.
 --   Score.ReqLevel(item)  effective required level 0..60: rl when > 1, else the lowest quest src lvl (vanilla quest
 --                         rewards carry rl 0 or 1; the quest gates them), else il - 5.
 --   Score.CanUse(item, class, level, skills?)  false also when skills is given and lacks the item's profession or rank.
---   Score.SlotsFor(invType, class), Score.Fits(invType, slot, spec)  (a ranged spec never fits a thrown weapon: hunter
+--   Score.SlotsFor(invType, class), Score.Fits(invType, slot, spec, dw)  (a ranged spec never fits a thrown weapon: hunter
 --                         shots need a bow, gun or crossbow; a worn thrown weapon gives it no rdps).
 --   Score.State(level)    Build for the player now. Score.ForLink(link)  Judge for the player plus best (no carried
 --                         item gains more there; an ignored item is never best nor counted as carried); a level-gated
---                         item (reason "level") keeps canUse, reason and fromLevel, with gain, slot, upgrade and empty from
+--                         item (reason "level") keeps canUse, reason and fromLevel, with gain, slot, upgrade, empty, lo and hi from
 --                         Judge at Score.State(fromLevel), the level it is worn at, as Suggest.For scores it; an item not
 --                         worn, carried, banked or on the AH whose ns.Items sources are all out of reach (Effort.Best
 --                         with the player's source kinds, no zone or effort limit) is no upgrade, reason "source";
---                         cached, cleared on gear, spec, level, bag, rating, prefs, weights changes and loaded items; a
+--                         cached, cleared on gear, spec, level, bag, rating, prefs, weights changes, AH scans and loaded items; a
 --                         verdict on an item the client has not loaded is not cached. Score.Current()  the State ForLink
 --                         scores with, built once per cache generation.
 --   Score.LinkStats(link, cls), Score.FromLink(link), Score.Equipped()  live item readers (C_Item.GetItemStats; a
@@ -245,6 +250,13 @@ local function weightOf(key, st)
 	return (share[school] or st.level < 40 and share.under40 or 0) * (st.w.sp or 0)
 end
 
+-- The stats suffix id adds to an item of suffix base rsb.
+local function rollStats(id, rsb)
+	local roll = {}
+	for key, share in pairs(((ns.Suffixes or NONE)[id] or NONE).stats or NONE) do roll[key] = math.floor(share * rsb / 10000 + 0.5) end
+	return roll
+end
+
 -- A profile spec with suffix = "best" (as Forever Leveling BiS ranks): an unrolled random-suffix row scores as the roll a
 -- player would hunt for, its base stats plus the pool's suffix worth most at w; otherwise the pool mean (rsMean). Per st.
 local function suffixed(item, st)
@@ -257,11 +269,8 @@ local function suffixed(item, st)
 
 	local best, bestValue = nil, -math.huge
 	for _, id in ipairs(pool) do
-		local roll, value = {}, 0
-		for key, share in pairs(((ns.Suffixes or NONE)[id] or NONE).stats or NONE) do
-			roll[key] = math.floor(share * data.rsb / 10000 + 0.5)
-			value = value + roll[key] * (weightOf(key, st) or 0)
-		end
+		local roll, value = rollStats(id, data.rsb), 0
+		for key, x in pairs(roll) do value = value + x * (weightOf(key, st) or 0) end
 		if value > bestValue then best, bestValue = roll, value end
 	end
 	local stats = {}
@@ -359,7 +368,8 @@ local function events(on, item, slot, st)
 	if on == "taken" then return (role == "tank" or role == "melee" and st.solo) and F.TAKEN[role] or 0 end
 	if on == "ranged" then
 		local bow = role == "ranged" and weaponIn(RANGED_SLOT, item, slot, st)
-		return bow and 60 / bow.spd * F.RANGED_SHOTS or 0
+		-- A fresh or unarmed character still shoots and swings: assume an average weapon so procs on armour count.
+		return role == "ranged" and 60 / (bow and bow.spd or 2.8) * F.RANGED_SHOTS or 0
 	end
 
 	local hits = (F.HITS[role] or 0) * lowHits(st.level)
@@ -368,13 +378,15 @@ local function events(on, item, slot, st)
 		return own and 60 / own.spd * (slot == 16 and hits or 1) or 0
 	end
 	local main, off = weaponIn(16, item, slot, st), st.dw and weaponIn(OFF_HAND, item, slot, st)
-	if not main then return 0 end
+	if not main then return 60 / 2.4 * hits end
 	return 60 / main.spd * hits + (off and 60 / off.spd or 0)
 end
 
 local function perMinute(e, item, slot, st)
 	local on = e.on or "melee"
 	if on == "melee" and not swings(item, slot, st) then return 0 end
+	-- Only a hunter shoots the ranged slot; on anyone else a bow or gun is worn for its stats.
+	if slot == RANGED_SLOT and item.cls == WEAPON and st.spec.role ~= "ranged" then return 0 end
 	local share = on == "melee" and st.spec.role == "ranged" and item.cls == WEAPON and (slot == 16 or slot == OFF_HAND) and RANGED_MELEE or 1
 	-- A PPM proc with a client trigger fires no more often than that trigger: a spell PPM never procs for a rogue.
 	if e.ppm then return math.min(e.ppm * share, e.on and events(on, item, slot, st) or math.huge) end
@@ -384,12 +396,12 @@ end
 -- A cooldown under 1 s is a client proc-category artefact (10-100 ms), not a real limit: no cooldown.
 local function cooldown(e) return e.cd and e.cd >= 1 and e.cd or nil end
 
--- Fires per second: a timer or on-use runs on its cooldown; a proc as often as its trigger allows, at most once a cooldown.
+-- Fires per second: a timer or on-use runs on its cooldown; a proc waits out its cooldown, then its trigger.
 local function rate(e, procs)
 	local cd = cooldown(e)
 	if not cd then return procs / 60 end
 	if not (e.pct or e.ppm) then return 1 / cd end
-	return math.min(procs / 60, 1 / cd)
+	return procs > 0 and 1 / (cd + 60 / procs) or 0
 end
 
 -- A proc with a cooldown waits out the cooldown, then its trigger: up dur of every max(cd, dur) + 60 / procs seconds.
@@ -647,11 +659,12 @@ end
 
 local OFFHAND_KIND = { [14] = "shield", [23] = "held" }
 
-function Score.Fits(invType, slot, spec)
+-- dw: dual wield learned. Before it, a dual-wield spec with twoHand "no" (Fury) still takes a two-hander.
+function Score.Fits(invType, slot, spec, dw)
 	if invType == THROWN and spec.role == "ranged" then return false end
 
 	local hands = spec.twoHand
-	if invType == TWO_HAND then return hands ~= "no" end
+	if invType == TWO_HAND then return hands ~= "no" or spec.dw and not dw end
 	if hands == "yes" and (slot == 16 or slot == 17) then return false end
 	if slot ~= 17 or spec.offhand == "any" then return true end
 	return (OFFHAND_KIND[invType] or "weapon") == spec.offhand
@@ -765,18 +778,45 @@ local function firstLevel(item, class, level)
 	end
 end
 
--- The best slot of slots for item: gain, slot and whether that slot is empty (nothing worn, base 0).
+-- The best slot of slots for item: gain, slot, whether that slot is empty (nothing worn, base 0) and the other slot
+-- compared, { slot, gain }, when both hold an item.
 local function bestSlot(item, st, slots)
-	local best, target, empty
+	local best, target, empty, nextGain, nextSlot
 	for _, slot in ipairs(slots) do
 		local dwBlocked = slot == 17 and (item.slot == ONE_HAND or item.slot == OFF_WEAPON) and not st.dw
-		if not dwBlocked and Score.Fits(item.slot, slot, st.spec) then
+		if not dwBlocked and Score.Fits(item.slot, slot, st.spec, st.dw) then
 			local base = Score.Base(item.slot, slot, st)
 			local gain = Score.Pct(Score.Value(item, st, slot) - base, base, st.level)
-			if not best or gain > best then best, target, empty = gain, slot, not st.worn[slot] and base == 0 end
+			if not best or gain > best then
+				best, target, empty, nextGain, nextSlot = gain, slot, not st.worn[slot] and base == 0, best, target
+			else
+				nextGain, nextSlot = gain, slot
+			end
 		end
 	end
-	return best, target, empty
+	local both = nextSlot and st.worn[target] and st.worn[nextSlot]
+	return best, target, empty, both and { slot = nextSlot, gain = nextGain } or nil
+end
+
+function Score.Range(itemID, st, only)
+	local data = (ns.Items or NONE)[itemID]
+	local pool = data and data.rsb and (ns.SuffixPools or NONE)[data.rsp]
+	if not pool then return nil end
+
+	local slots = Score.SlotsFor(data.slot, st.class)
+	if not slots then return nil end
+	if only then slots = { only } end
+
+	local lo, hi
+	for _, id in ipairs(pool) do
+		local stats = {}
+		for key, x in pairs(data.stats or NONE) do stats[key] = x end
+		for key, x in pairs(rollStats(id, data.rsb)) do stats[key] = (stats[key] or 0) + x end
+		local roll = { itemID = itemID, slot = data.slot, cls = data.cls, sub = data.sub, spd = data.spd, dps = data.dps, fx = data.fx, set = data.set, allow = data.allow, stats = stats }
+		local gain = bestSlot(roll, st, slots)
+		if gain then lo, hi = math.min(lo or gain, gain), math.max(hi or gain, gain) end
+	end
+	return lo, hi
 end
 
 -- Anything beats an empty slot: a bare neck at level 10 has no 3% of anything to clear.
@@ -793,16 +833,21 @@ function Score.Judge(item, st, only)
 		if skill then return { canUse = false, reason = "skill", skill = skill } end
 
 		local gain, slot, empty = bestSlot(item, st, slots or NONE)
-		return { canUse = false, reason = "level", fromLevel = from, gain = gain, slot = slot, upgrade = gain ~= nil and isUpgrade(gain, empty), empty = empty }
+		local v = { canUse = false, reason = "level", fromLevel = from, gain = gain, slot = slot, upgrade = gain ~= nil and isUpgrade(gain, empty), empty = empty }
+		if gain and item.link and item.rsMean then v.lo, v.hi = Score.Range(item.itemID, st, only) end
+		return v
 	end
 	if skill then return { canUse = false, reason = "skill", skill = skill } end
 	if not slots then return { canUse = true, reason = "slot" } end
 
-	local best, target, empty = bestSlot(item, st, slots)
+	local best, target, empty, other = bestSlot(item, st, slots)
 	if not best then return { canUse = true, reason = "spec" } end
 
 	local note = unscored(item) and "effects" or item.rs and not item.rsMean and "random" or nil
-	return { canUse = true, gain = best, slot = target, upgrade = isUpgrade(best, empty), reason = note, empty = empty }
+	local v = { canUse = true, gain = best, slot = target, upgrade = isUpgrade(best, empty), reason = note, empty = empty }
+	if item.link and item.rsMean then v.lo, v.hi = Score.Range(item.itemID, st, only) end
+	if not v.lo then v.other = other end
+	return v
 end
 
 function Score.State(level)
@@ -820,8 +865,8 @@ local verdicts, count, state, later, bagBest, owned = {}, 0, nil, {}, nil, nil
 
 local function reset() verdicts, count, state, later, bagBest, owned = {}, 0, nil, {}, nil, nil end
 for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "COMBAT_RATING_UPDATE", "EG_PREFS_CHANGED", "EG_WEIGHTS_CHANGED", "SKILL_LINES_CHANGED", "EG_ITEMS_LOADED" }) do ns.On(event, reset) end
--- What is carried or banked moves no weight or worn piece: the states stay, only the verdicts that read the bags go.
-for _, event in ipairs({ "EG_BAGS_CHANGED", "EG_BANK_CHANGED" }) do ns.On(event, function() verdicts, count, bagBest, owned = {}, 0, nil, nil end) end
+-- What is carried, banked or on the AH moves no weight or worn piece: the states stay, only the verdicts that read it go.
+for _, event in ipairs({ "EG_BAGS_CHANGED", "EG_BANK_CHANGED", "EG_AH_SCANNED" }) do ns.On(event, function() verdicts, count, bagBest, owned = {}, 0, nil, nil end) end
 
 function Score.Current()
 	state = state or Score.State()
@@ -859,8 +904,8 @@ local function unreachable(id, st)
 	if not srcs or not ns.Effort or has(id, st) or (ns.AHCache or NONE)[id] then return false end
 
 	local prefs, live = ns.db and ns.db.prefs or NONE, ns.Suggest and ns.Suggest.Context and ns.Suggest.Context() or NONE
-	local ctx = { class = st.class, level = math.huge, playerLevel = st.level, skills = live.skills, prefs = { src = prefs.src } }
-	return ns.Effort.Best(srcs, ctx, UnitFactionGroup and UnitFactionGroup("player"), nil, item.il) == nil
+	local ctx = { class = st.class, level = math.huge, playerLevel = st.level, skills = live.skills, standing = live.standing, prefs = { src = prefs.src } }
+	return ns.Effort.Best(srcs, ctx, UnitFactionGroup and UnitFactionGroup("player"), item.bind == 1, item.il) == nil
 end
 
 function Score.ForLink(link)
@@ -877,7 +922,7 @@ function Score.ForLink(link)
 	if worn then
 		later[from] = worn
 		local at = Score.Judge(item, worn)
-		v.gain, v.slot, v.upgrade, v.empty = at.gain, at.slot, at.upgrade or false, at.empty
+		v.gain, v.slot, v.upgrade, v.empty, v.lo, v.hi = at.gain, at.slot, at.upgrade or false, at.empty, at.lo, at.hi
 	end
 	if v.upgrade and unreachable(item.itemID, state) then v.upgrade, v.reason = false, "source" end
 	-- An item the player hid is never the best upgrade.
@@ -973,9 +1018,22 @@ local INVTYPE = {
 }
 Score.INVTYPE = INVTYPE
 
+-- Forever keeps the roll in the link's bonus ids (field 13 is their count), never in the old suffix field.
+local BONUS = "item:%-?%d+" .. (":[^:|]*"):rep(11) .. ":(%d+):([%d:]+)"
+local function rolled(link)
+	local count, ids = link:match(BONUS)
+	count = tonumber(count) or 0
+	for id in (ids or ""):gmatch("%d+") do
+		if count < 1 then return false end
+		if (ns.Suffixes or NONE)[tonumber(id)] then return true end
+		count = count - 1
+	end
+	return false
+end
+
 -- An item link as an ns.Items-shaped entry with live stats, and whether the client has loaded it (an item level or
--- required level); nil when the item isn't equippable or not cached. A link without a random suffix (field 8 absent
--- or 0) of a random-suffix row scores like Suggest: the pool mean (rsMean), not the bare base stats the client reads.
+-- required level); nil when the item isn't equippable or not cached. A link of a random-suffix row without a roll scores
+-- like Suggest: the pool mean (rsMean), not the bare base stats the client reads.
 function Score.FromLink(link)
 	local ok, itemID, _, _, equipLoc, _, cls, sub = pcall(C_Item.GetItemInfoInstant, link)
 	if not ok or not itemID or ns.Secret(itemID) then return nil end
@@ -983,8 +1041,7 @@ function Score.FromLink(link)
 	local invType, known = INVTYPE[equipLoc], ns.Items and ns.Items[itemID]
 	if not invType then return nil end
 
-	local suffix = tonumber(link:match("item:%-?%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)"))
-	local unrolled = known and known.rsMean and (suffix or 0) == 0
+	local unrolled = known and known.rsMean and not rolled(link)
 	local stats, dps, spd = Score.LinkStats(link, cls)
 	if unrolled then stats = known.rsMean elseif not stats and known then stats = known.stats end
 	if not stats then return nil end

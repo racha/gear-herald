@@ -100,11 +100,15 @@ local bm = build("HUNTER", "bm", 60, { [18] = bow })
 assert(near(one({ k = "dmg", v = 60, pct = 10, on = "ranged" }, trinket(), bm, 13), 60 * 0.1 * 20 * F.RANGED_SHOTS / 60 * F.AP_PER_DPS * 0.3), "on ranged, ranged dpsEP from rap")
 assert(one({ k = "dmg", v = 60, pct = 10, on = "ranged" }, trinket(), combat, 13) == 0, "ranged procs only for the ranged role")
 local hit = { k = "dmg", v = 60, pct = 10, on = "hit" }
-assert(near(one(hit, trinket(), bm, 13), 60 * 0.1 * 20 * F.RANGED_SHOTS / 60 * F.AP_PER_DPS * 0.3), "on hit: a hunter's shots")
+assert(near(one(hit, trinket(), bm, 13), 60 * 0.1 * (20 * F.RANGED_SHOTS + 25 * F.HITS.ranged * 0.1) / 60 * F.AP_PER_DPS * 0.3), "on hit: shots plus unarmed swings")
+assert(near(one(hit, trinket(), build("ROGUE", "combat", 60), 13), 60 * 0.1 * 25 * F.HITS.melee / 60 * dpsEP), "on hit: no weapon worn swings an average 2.4 one")
 local bmMh = build("HUNTER", "bm", 60, { [16] = mh, [18] = bow })
 assert(near(one(hit, trinket(), bmMh, 13), 60 * 0.1 * (20 * F.RANGED_SHOTS + 30 * F.HITS.ranged * 0.1) / 60 * F.AP_PER_DPS * 0.3), "on hit: shots plus a tenth of the swings")
 assert(near(one(hit, trinket(), combat, 13), 60 * 0.1 * events / 60 * dpsEP), "on hit: melee swings")
-assert(near(one({ k = "dmg", v = 60, pct = 50, cd = 20, on = "hit" }, trinket(), combat, 13), 60 / 20 * dpsEP), "on hit: capped by the cooldown")
+assert(near(one({ k = "dmg", v = 60, pct = 50, cd = 20, on = "hit" }, trinket(), combat, 13), 60 / (20 + 60 / (0.5 * events)) * dpsEP), "on hit: cooldown, then the trigger")
+local procBow = { slot = 15, cls = 2, sub = 2, stats = {}, dps = 10, spd = 2.8 }
+assert(one({ k = "dmg", v = 60, ppm = 2 }, procBow, combat, 18) == 0, "bow proc: a rogue never shoots it")
+assert(one({ k = "dmg", v = 60, ppm = 2 }, procBow, build("HUNTER", "bm", 60), 18) > 0, "bow proc: a hunter does")
 assert(one({ k = "dmg", v = 60, ppm = 2, on = "spell" }, trinket(), combat, 13) == 0, "spell PPM: a rogue casts none")
 assert(near(one({ k = "dmg", v = 60, ppm = 2, on = "spell" }, trinket(), build("MAGE", "fire", 60), 13), 2 * F.SP_PER_DPS), "spell PPM: a caster")
 for _, form in ipairs({ "feralcat", "feralbear" }) do
@@ -127,7 +131,8 @@ assert(near(one({ k = "dmg", v = 60, pct = 10 }, oh, fury, 17), 60 * 0.1 * 40 / 
 local big = { slot = 17, cls = 2, sub = 8, stats = {}, dps = 50, spd = 3.0 }
 assert(near(one({ k = "dmg", v = 60, pct = 10 }, trinket(), build("WARRIOR", "fury", 60, { [16] = big }), 13), 60 * 0.1 * 20 * F.HITS.melee / 60 * F.AP_PER_DPS * 0.45))
 assert(near(one({ k = "dmg", v = 60, pct = 10 }, big, fury, 16), 60 * 0.1 * 20 * F.HITS.melee / 60 * F.AP_PER_DPS * 0.45), "2H carrier: its own speed")
-assert(near(one({ k = "dmg", v = 60, pct = 10 }, trinket(), build("ROGUE", "combat", 15, { [16] = mh }), 13), 60 * 0.1 * events * 0.85 / 60 * F.AP_PER_DPS * 0.55), "LOW_HITS below 20")
+local low = build("ROGUE", "combat", 15, { [16] = mh })
+assert(near(one({ k = "dmg", v = 60, pct = 10 }, trinket(), low, 13), 60 * 0.1 * events * 0.85 / 60 * F.AP_PER_DPS * low.w.ap), "LOW_HITS below 20")
 assert(one({ k = "dmg", v = 60, pct = 10 }, trinket(), build("MAGE", "fire", 60, { [16] = mh }), 13) == 0, "casters make no melee events")
 
 -- Conditions and confidence.
@@ -148,13 +153,15 @@ assert(one({ k = "dmg", by = { caster = 9 } }, trinket(), combat, 13) == 0)
 assert(near(one({ k = "ep", by = { melee = 6 } }, trinket(), combat, 13), 6))
 local early = { itemID = 5000, slot = 12, cls = 4, sub = 0, rl = 20, stats = {} }
 ns.Effects[5000] = { { k = "stat", s = "agi", by = { melee = { 10, 30 } } } }
-assert(near(fx(early, build("ROGUE", "combat", 40), 13), 20) and near(fx(early, combat, 13), 30) and near(fx(early, build("ROGUE", "combat", 10), 13), 10))
+local c40, c10 = build("ROGUE", "combat", 40), build("ROGUE", "combat", 10)
+assert(near(fx(early, c40, 13), 20 * c40.w.agi) and near(fx(early, combat, 13), 30) and near(fx(early, c10, 13), 10 * c10.w.agi))
 
--- Proc rate: never above the trigger, at most once a cooldown; a cooldown under 1 s is a client artefact (Sear, cd 0.01).
+-- Proc rate: never above the trigger; a cooldown is waited out, then the trigger; a cooldown under 1 s is a client artefact (Sear, cd 0.01).
 local fire = build("MAGE", "fire", 60)
 assert(near(one({ k = "dmg", v = 7, pct = 100, cd = 0.01, on = "spell" }, trinket(), fire, 13), 7 * F.CASTS.caster / 60 * F.SP_PER_DPS), "Sear: casts, not 100 a second")
-assert(near(one({ k = "dmg", v = 60, pct = 100, cd = 10 }, trinket(), combat, 13), 60 / 10 * dpsEP), "cooldown caps a frequent trigger")
-assert(near(one({ k = "dmg", v = 60, pct = 1, cd = 60 }, trinket(), combat, 13), 60 * 0.01 * events / 60 * dpsEP), "rare trigger: trigger rate")
+assert(near(one({ k = "dmg", v = 60, pct = 100, cd = 10 }, trinket(), combat, 13), 60 / (10 + 60 / events) * dpsEP), "cooldown caps a frequent trigger")
+assert(near(one({ k = "dmg", v = 60, pct = 1, cd = 60 }, trinket(), combat, 13), 60 / (60 + 60 / (0.01 * events)) * dpsEP), "rare trigger: cooldown plus the wait")
+assert(near(one({ k = "dmg", v = 60, pct = 15, cd = 20, on = "taken" }, trinket(), tank, 13), 60 / (20 + 60 / 4.5) * F.AP_PER_DPS * 0.6 / 2), "15% of 30 hits taken, cd 20: one per 20 + 60 / 4.5 s")
 assert(near(one({ k = "mana", v = 28, pct = 100, cd = 0.01, on = "heal" }, trinket(), holy, 13), 28 * F.CASTS.healer / 60 * 5 * 0.5), "mana proc: same rate")
 assert(near(one({ k = "stat", s = "agi", v = 100, dur = 10, pct = 1, cd = 60 }, trinket(), combat, 13), 100 * 10 / (60 + 60 / (0.01 * events))), "proc uptime waits out cd, then the trigger")
 
@@ -233,7 +240,7 @@ ns.FxLeft[11815] = nil
 local wand = { slot = 2, cls = 4, sub = 0, stats = { sp_fire = 10 } }
 assert(Score.Value(wand, build("MAGE", "frost", 60), 2) == 0 and near(Score.Value(wand, build("MAGE", "fire", 60), 2), 10))
 assert(near(Score.Value(wand, build("MAGE", "frost", 30), 2), 10 * 0.15 * build("MAGE", "frost", 30).w.sp))
-assert(near(Score.Value({ slot = 2, cls = 4, sub = 0, stats = { sp_shadow = 10 } }, build("WARLOCK", "destro", 60), 2), 5))
+assert(near(Score.Value({ slot = 2, cls = 4, sub = 0, stats = { sp_shadow = 10 } }, build("WARLOCK", "destro", 60), 2), 5 * build("WARLOCK", "destro", 60).w.sp))
 assert(Score.Value({ slot = 2, cls = 4, sub = 0, stats = { sp_holy = 10 } }, build("ROGUE", "combat", 60), 2) == 0)
 local r = Score.Why(wand, build("MAGE", "fire", 60), 2).rows[1]
 assert(r.key == "sp_fire" and r.weight == 1 and r.value == 10, "Why shows the school under its own key")
@@ -261,9 +268,9 @@ local item867 = { itemID = 867, slot = 10, cls = 4, sub = 2, stats = {} }
 local _, r867 = Score.Fx(item867, build("HUNTER", "bm", 40, { [18] = bow }), 10)
 assert(r867[1] and r867[1].value > 0, "867: a hunter's shots proc it")
 _, r867 = Score.Fx(item867, build("WARRIOR", "fury", 40, { [16] = mh, [17] = oh }), 10)
-assert(near(r867[1].amount, 112 / 20), "867: Fury capped by the 20 s cooldown")
+assert(near(r867[1].amount, 112 / (20 + 60 / (0.15 * (30 * F.HITS.melee + 40)))), "867: Fury, 20 s cooldown then the next 15% hit")
 _, r867 = Score.Fx(item867, build("HUNTER", "bm", 40, { [16] = mh, [18] = bow }), 10)
-assert(near(r867[1].amount, 112 / 20), "867: BM with a melee weapon, still the cooldown")
+assert(near(r867[1].amount, 112 / (20 + 60 / (0.15 * (20 * F.RANGED_SHOTS + 30 * F.HITS.ranged * 0.1)))), "867: BM with a melee weapon, cooldown then shots and a tenth of the swings")
 ns.Effects[5028] = data.Effects[5028]
 local scepter = { itemID = 5028, slot = 23, cls = 4, sub = 0, stats = {} }
 assert(fx(scepter, build("DRUID", "feralcat", 42), 17) == 0 and fx(scepter, build("DRUID", "balance", 42), 17) > 0, "5028: feral cat 0, balance casts")

@@ -30,7 +30,8 @@ C_Container = { GetContainerNumSlots = function(b) return b == 0 and #bag or 0 e
 
 -- A plain upgrade, but the carried item 3 is better: not the best. Item 3 itself is the best.
 local v = Score.ForLink("|Hitem:2|h")
-assert(v.canUse and v.slot == 5 and math.abs(v.gain - Score.Pct(5, 5, 20)) < 1e-9 and v.upgrade and v.best == false and v.reason == nil)
+local agiW = Score.WeightsFor("ROGUE", "combat", 20).agi
+assert(v.canUse and v.slot == 5 and math.abs(v.gain - Score.Pct(5 * agiW, 5 * agiW, 20)) < 1e-9 and v.upgrade and v.best == false and v.reason == nil)
 local v3 = Score.ForLink("|Hitem:3|h")
 assert(v3.best == true and v3.gain > v.gain)
 -- Worse than worn: no gain, not best. Not yet usable: fromLevel. Never usable: class.
@@ -68,7 +69,7 @@ assert(Score.ForLink("|Hitem:2|h").gain < 0)
 worn[5] = nil
 W.fire("PLAYER_EQUIPMENT_CHANGED")
 v = Score.ForLink("|Hitem:2|h")
-assert(math.abs(v.gain - Score.Pct(10, 0, 20)) < 1e-9 and v.best == true, "empty slot, nothing better carried")
+assert(math.abs(v.gain - Score.Pct(10 * agiW, 0, 20)) < 1e-9 and v.best == true, "empty slot, nothing better carried")
 
 -- Out of reach: every source the other faction's or another class's quest is no upgrade (reason "source"); owned or on
 -- the AH it is.
@@ -93,6 +94,65 @@ W.fire("BAG_UPDATE_DELAYED")
 assert(Score.ForLink("|Hitem:7|h").upgrade and Score.ForLink("|Hitem:7|h").best, "carried")
 bag = {}
 W.fire("BAG_UPDATE_DELAYED")
+
+-- An AH scan clears the verdicts, both ways; the state stays.
+local st = Score.Current()
+assert(Score.ForLink("|Hitem:7|h").reason == "source")
+W.ns.AHCache = { [7] = { price = 1, seen = 0 } }
+W.ns.Fire("EG_AH_SCANNED", true)
+assert(Score.ForLink("|Hitem:7|h").upgrade and Score.Current() == st, "listed now")
+W.ns.AHCache = nil
+W.ns.Fire("EG_AH_SCANNED", true)
+assert(not Score.ForLink("|Hitem:7|h").upgrade, "sold")
+
+-- Reputation Never: a reward is in reach once its standing is earned. UPDATE_FACTION clears only when a standing moved.
+local reaction, skills = 4, C_SkillInfo
+C_Reputation = { GetFactionDataByID = function(id) return id == 72 and { reaction = reaction } or nil end }
+LINKS["|Hitem:13|h"] = { 13, "INVTYPE_CHEST", 4, 2, 10, { ITEM_MOD_AGILITY_SHORT = 40 } }
+W.ns.Items[13] = { src = { { t = "vendor", id = 1, rep = { f = 72, s = 5 } } } }
+local repWas = W.ns.db.prefs.src.rep
+W.ns.db.prefs.src.rep = "never"
+W.fire("UPDATE_FACTION")
+v = Score.ForLink("|Hitem:13|h")
+assert(v.reason == "source" and not v.upgrade, "Neutral")
+W.fire("UPDATE_FACTION")
+assert(Score.ForLink("|Hitem:13|h") == v, "a kill without a new standing keeps the verdicts")
+local listWas = W.ns.Suggest.All()
+reaction = 5
+W.fire("UPDATE_FACTION")
+assert(Score.ForLink("|Hitem:13|h").upgrade and W.ns.Suggest.All() ~= listWas, "Friendly: in reach")
+v = Score.ForLink("|Hitem:13|h")
+reaction = "secret"
+issecretvalue = function(x) return x == "secret" end
+W.fire("UPDATE_FACTION")
+assert(Score.ForLink("|Hitem:13|h") == v, "an unreadable standing keeps the last one")
+issecretvalue, reaction = nil, 5
+W.ns.db.prefs.src.rep = repWas
+
+-- A bind-on-pickup craft only its maker can wear; bind on equip can be bought.
+for id, bind in pairs({ [14] = 1, [15] = 2 }) do
+	LINKS["|Hitem:" .. id .. "|h"] = { id, "INVTYPE_CHEST", 4, 2, 10, { ITEM_MOD_AGILITY_SHORT = 40 } }
+	W.ns.Items[id] = { bind = bind, src = { { t = "craft", prof = 165, skill = 100 } } }
+end
+assert(Score.ForLink("|Hitem:14|h").reason == "source" and Score.ForLink("|Hitem:15|h").upgrade, "no Leatherworking")
+C_SkillInfo = { GetSkillLineInfoByID = function(id) return id == 165 and { rank = 100 } or nil end }
+W.fire("SKILL_LINES_CHANGED")
+assert(Score.ForLink("|Hitem:14|h").upgrade, "Leatherworking 100")
+C_SkillInfo = skills
+W.fire("SKILL_LINES_CHANGED")
+
+-- UnitLevel still the old level while PLAYER_LEVEL_UP runs: what was cached then goes on the next frame; not otherwise.
+local after, realTimer = {}, C_Timer
+C_Timer = { After = function(_, fn) after[#after + 1] = fn end }
+W.fire("PLAYER_LEVEL_UP", 21)
+assert(Score.Current().level == 20 and #W.ns.Suggest.All() > 0 and #after == 1)
+W.level = 21
+after[1]()
+assert(Score.Current().level == 21, "the stale level is gone a frame later")
+W.fire("PLAYER_LEVEL_UP", 21)
+assert(#after == 1, "UnitLevel agrees: nothing more to clear")
+C_Timer, W.level = realTimer, 20
+W.fire("PLAYER_LEVEL_UP", 20)
 
 -- One scoring level: the list and the tooltip judge an item at the level it is worn at, max(own level, rl). Combat's
 -- Leveling weights change at 25 (agi 1 -> 1.3, sta .262 -> .162), and the list looks ahead to 26.

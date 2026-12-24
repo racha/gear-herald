@@ -30,7 +30,7 @@
 --   cursor dims, the footer hides. The engine keeps layer.focus and layer.list (the visible nodes).
 -- node = { region, key = stable id, select = fn (default region:Click()), onDir = fn(-1|1) -> false hands left/right
 --   back to focus movement, noSide = bool (reached with up/down only), box = ScrollBox the region is in, index = its
---   data index }
+--   data index }. A box with its own padScroll(box, index, alignment, offset, noInterpolation) is scrolled with that.
 local _, ns = ...
 
 local Pad = {}
@@ -308,7 +308,7 @@ end
 
 -- ScrollBox rows are recycled frames, so the row for a data index is looked up again after the scroll.
 local function reveal(layer, box, index)
-	pcall(box.ScrollToElementDataIndex, box, index, ScrollBoxConstants.AlignNearest, nil, true)
+	pcall(box.padScroll or box.ScrollToElementDataIndex, box, index, ScrollBoxConstants.AlignNearest, nil, true)
 	for _, node in ipairs(read(layer)) do
 		if node.box == box and node.index == index then return Pad.Focus(layer, node) end
 	end

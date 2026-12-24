@@ -19,6 +19,7 @@ function CreateFrame()
 	local f = { shown = true, level = 0 }
 	function f:EnableMouse() end
 	function f:SetAllPoints() end
+	function f:SetScript() end
 	function f:SetFrameLevel(n) self.level = n end
 	function f:GetFrameLevel() return self.level end
 	function f:Show() self.shown = true end
@@ -51,25 +52,49 @@ function GetLootRollItemInfo(id)
 	if r then return 1, "Blade", 1, 3, false, r.canNeed, true end
 end
 
+-- Arrows.lua makes one frame at load; the label checks below count from after it.
+assert(loadfile(here .. "/../UI/Arrows.lua"))("GearHerald", ns)
 assert(loadfile(here .. "/../UI/Rolls.lua"))("GearHerald", ns)
 local R = ns.Rolls
+local function advice(v, canNeed, ignored, ahead) return R.Advice(v, { canNeed = canNeed, ignored = ignored, level = 20, ahead = ahead }) end
 
 -- Advice: every case.
 local upgrade = { canUse = true, upgrade = true, gain = 14.4 }
-local a = R.Advice(upgrade, true, false)
+local a = advice(upgrade, true, false)
 assert(a.text == "Need · +14%" and a.color == "GREEN_FONT_COLOR", "upgrade")
-a = R.Advice({ canUse = true, upgrade = true, empty = true, gain = 1 }, true, false)
+a = advice({ canUse = true, upgrade = true, empty = true, gain = 1 }, true, false)
 assert(a.text == "Need · New" and a.color == "GREEN_FONT_COLOR", "empty slot")
-a = R.Advice({ canUse = true, upgrade = false, gain = 1 }, true, false)
+a = advice({ canUse = true, upgrade = false, gain = 1 }, true, false)
 assert(a.text == "Greed" and a.color == "GRAY_FONT_COLOR", "usable, not an upgrade")
-a = R.Advice(upgrade, false, false)
+a = advice(upgrade, false, false)
 assert(a.text == "Greed", "an upgrade the player can't need")
-a = R.Advice({ canUse = false, reason = "class", upgrade = true, gain = 40 }, true, false)
+a = advice({ canUse = false, reason = "class", upgrade = true, gain = 40 }, true, false)
 assert(a.text == "Greed · not for you" and a.color == "GRAY_FONT_COLOR", "not wearable")
-a = R.Advice(upgrade, true, true)
+a = advice(upgrade, true, true)
 assert(a.text == "Greed", "ignored item")
-assert(R.Advice(nil, true, false) == nil, "no verdict")
-assert(R.Advice({ canUse = true, reason = "slot" }, true, false) == nil, "not gear")
+assert(advice(nil, true, false) == nil, "no verdict")
+assert(advice({ canUse = true, reason = "slot" }, true, false) == nil, "not gear")
+
+-- Every source set to Never: the item drops right here, so it reads as any other upgrade.
+a = advice({ canUse = true, upgrade = false, reason = "source", gain = 74 }, true, false)
+assert(a.text == "Need · +74%" and a.color == "GREEN_FONT_COLOR", a.text)
+assert(advice({ canUse = true, upgrade = false, reason = "source", gain = 1, empty = true }, true, false).text == "Need · New")
+assert(advice({ canUse = true, upgrade = false, reason = "source", gain = 2 }, true, false).text == "Greed")
+-- Wearable soon (level 20): the level it can be worn at, within 10 levels or the look-ahead.
+local function soon(from, o)
+	local v = { canUse = false, reason = "level", upgrade = true, gain = 31, fromLevel = from }
+	for k, x in pairs(o or {}) do v[k] = x end
+	return v
+end
+a = advice(soon(27), true, false)
+assert(a.text == "Need · +31% at 27" and a.color == "GREEN_FONT_COLOR", a.text)
+assert(advice(soon(27, { empty = true }), true, false).text == "Need · New at 27")
+assert(advice(soon(27, { upgrade = false, reason = "source" }), true, false).text == "Need · +31% at 27", "source Never, level-gated")
+assert(advice(soon(31), true, false).text == "Greed · not for you" and advice(soon(31), true, false, 12).text == "Need · +31% at 31", "the window")
+assert(advice(soon(24), true, false, 3).text == "Greed · not for you", "a look-ahead of 3")
+assert(advice(soon(27), false, false).text == "Greed · not for you", "can't need")
+assert(advice(soon(27), true, true).text == "Greed", "ignored")
+assert(advice(soon(27, { upgrade = false }), true, false).text == "Greed · not for you", "no upgrade")
 
 -- Install hooks all three Blizzard functions.
 R.Install()
@@ -94,6 +119,12 @@ assert(lbl.shown and lbl.fs.text == "Greed · not for you" and lbl.fs.color[1] =
 frame.rollID = 9
 hooks.GroupLootFrame_SetupItemDisplay(frame)
 assert(not lbl.shown, "no link, no label")
+
+-- The live label hands over the player's level and the look-ahead.
+verdicts[rolls[8].link] = { canUse = false, reason = "level", upgrade = true, gain = 31, fromLevel = 37 }
+frame.rollID = 8
+hooks.GroupLootFrame_SetupItemDisplay(frame)
+assert(lbl.fs.text == "Need · +31% at 37", lbl.fs.text)
 
 -- An ignored item reads Greed.
 frame.rollID = 7

@@ -131,7 +131,7 @@ lua tools/weightfit/fit.lua GearHerald <args> fit --level 60 [--only CLASS/spec,
   - `ours` (simmed items, `Suggest.For` at the fit) rises;
   - the AI-test top-1 on the spec's L55-60 cases does not fall;
   - no refbench source at L55 drops by more than `--guard`;
-  - golden stays at 492/500 or better (`tests/run.lua`).
+  - golden passes no fewer cases than before the fit (`tests/run.lua`).
 
   An accepted spec gets `{upTo=60,stats=...}` appended to its line in the data file. Every other line stays byte for byte, and a rerun replaces the 60 bracket. A refbench `fit` keeps a shipped 60 bracket.
 - **Lookup.** `StatWeights.Get` reads brackets at 60 too, so an `upTo = 60` bracket replaces `max` there. At 60, `Score.Resolve` still adds no leveling modifiers, and casters keep the 60 wand weight.

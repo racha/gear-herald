@@ -114,7 +114,8 @@ local mh, oh = { slot = 13, cls = 2, sub = 7, stats = {}, dps = 10 }, { slot = 1
 st = build("WARRIOR", "fury", 60, { equipped = { [16] = mh, [17] = oh } })
 assert(near(st.wornValue[16], 50) and near(st.wornValue[17], 25), "off-hand DPS ×0.5")
 local twoHander = { slot = 17, cls = 2, sub = 8, stats = {}, dps = 16 }
-local v = Score.Judge(twoHander, st)
+-- The set math on a Fury allowed a two-hander (it takes none once dual wielding).
+local v = Score.Judge(twoHander, setmetatable({ spec = setmetatable({ twoHand = "either" }, { __index = st.spec }) }, { __index = st }))
 assert(v.slot == 16 and near(v.gain, Score.Pct(5, 75, 60)))
 v = Score.Judge({ slot = 13, cls = 2, sub = 7, stats = {}, dps = 12 }, st)
 assert(v.slot == 16 and near(v.gain, Score.Pct(10, 50, 60)), "a better 1H goes main hand")
@@ -134,6 +135,22 @@ assert(Score.Judge(offDagger, build("ROGUE", "combat", 12)).slot == 17 and Score
 st = build("ROGUE", "combat", 30, { equipped = { [11] = { slot = 11, cls = 4, sub = 0, stats = { agi = 70 } }, [12] = { slot = 11, cls = 4, sub = 0, stats = { agi = 65 } } } })
 v = Score.Judge({ slot = 11, cls = 4, sub = 0, stats = { agi = 78 } }, st)
 assert(v.slot == 12 and near(v.gain, 20) and v.upgrade, "vs the weaker ring")
+-- other: the second slot compared, only when both hold an item.
+local agiRing, agiNeck = { slot = 11, cls = 4, sub = 0, stats = { agi = 78 } }, { slot = 2, cls = 4, sub = 0, stats = { agi = 5 } }
+local vs11 = Score.Judge(agiRing, st, 11)
+assert(v.other.slot == 11 and near(v.other.gain, vs11.gain) and vs11.other == nil, "the stronger ring is the other")
+local swapped = Score.Judge(agiRing, build("ROGUE", "combat", 30, { equipped = { [11] = st.worn[12], [12] = st.worn[11] } }))
+assert(swapped.slot == 11 and swapped.other.slot == 12 and near(swapped.other.gain, vs11.gain), "best slot first in the list")
+local twins = Score.Judge(agiRing, build("ROGUE", "combat", 30, { equipped = { [11] = st.worn[11], [12] = st.worn[11] } }))
+assert(twins.slot == 11 and twins.other.slot == 12 and near(twins.gain, twins.other.gain), "a tie keeps the first slot")
+assert(Score.Judge(agiRing, build("ROGUE", "combat", 30, { equipped = { [11] = st.worn[11] } })).other == nil, "one ring worn")
+assert(Score.Judge(agiNeck, build("ROGUE", "combat", 30, { equipped = { [2] = agiNeck } })).other == nil, "a neck has one slot")
+local gated = Score.Judge({ slot = 11, cls = 4, sub = 0, rl = 35, stats = { agi = 78 } }, st)
+assert(gated.reason == "level" and gated.gain and gated.other == nil, "level-gated: no other")
+local blade = { slot = 13, cls = 2, sub = 7, stats = {}, dps = 12 }
+local dual = build("ROGUE", "combat", 30, { equipped = { [16] = mh, [17] = oh } })
+v = Score.Judge(blade, dual)
+assert(v.other.slot == (v.slot == 16 and 17 or 16) and near(v.other.gain, Score.Judge(blade, dual, v.other.slot).gain), "dual wield: the other hand")
 -- Threshold 3% and the display floor.
 v = Score.Judge({ slot = 11, cls = 4, sub = 0, stats = { agi = 66 } }, st)
 assert(v.gain > 0 and not v.upgrade)
@@ -218,6 +235,9 @@ assert(not Score.Fits(17, 16, prot) and Score.Fits(17, 16, arms) and not Score.F
 assert(Score.Fits(14, 17, prot) and not Score.Fits(13, 17, prot) and not Score.Fits(23, 17, prot) and Score.Fits(13, 16, prot))
 assert(Score.Fits(13, 17, fury) and not Score.Fits(14, 17, fury) and Score.Fits(23, 17, mage) and not Score.Fits(14, 17, mage))
 assert(Score.Fits(14, 17, enh) and Score.Fits(23, 17, Weights.PALADIN.holy) and Score.Fits(14, 17, Weights.PALADIN.holy))
+local greatsword = { slot = 17, cls = 2, sub = 1, stats = { str = 10 }, dps = 20, spd = 3.4 }
+assert(Score.Judge(greatsword, build("WARRIOR", "fury", 19)).slot == 16, "Fury takes a two-hander before dual wield (20)")
+assert(Score.Judge(greatsword, build("WARRIOR", "fury", 20)).reason == "spec", "Fury dual wields from 20: no two-hander")
 
 -- Thrown: every hunter shot needs a bow, gun or crossbow, so a hunter never takes one; warriors and rogues still do.
 local thrown = { slot = 25, cls = 2, sub = 16, stats = { agi = 3 }, dps = 12, spd = 2 }
@@ -386,6 +406,26 @@ local ret = spec("PALADIN", "ret", "leveling")
 assert(not ret.bestSuffix and near(Score.Value(robe, ret, 5), Score.Value(as(robe.rsMean), ret, 5)), "leveling spec without the flag: the mean")
 local link = { itemID = 990002, slot = 5, cls = 4, sub = 1, stats = { armor = 20, int = 7, spi = 7 } }
 assert(near(Score.Value(link, warrior, 5), Score.Value(as(link.stats), warrior, 5)), "a link keeps its roll")
+-- Range: the worst and best roll of the pool (Owl and Bear for a warrior); Judge sets them only on an unrolled link.
+local lo, hi = Score.Range(990002, egWarrior, 5)
+assert(lo and hi and lo < hi, "a range")
+assert(near(lo, Score.Judge(as({ armor = 20, int = 7, spi = 7 }), egWarrior, 5).gain) and near(hi, Score.Judge(as({ armor = 20, str = 7, sta = 7 }), egWarrior, 5).gain), "lo Owl, hi Bear")
+assert(near(select(2, Score.Range(990002, warrior, 5)), Score.Judge(robe, warrior, 5).gain), "best suffix: hi is the gain")
+local unrolled = { link = "x", itemID = 990002, slot = 5, cls = 4, sub = 1, rs = true, rsMean = robe.rsMean, stats = robe.rsMean }
+local v = Score.Judge(unrolled, egWarrior)
+assert(near(v.lo, lo) and near(v.hi, hi) and v.lo < v.gain and v.gain < v.hi, "a link verdict carries the range around the mean")
+assert(Score.Judge(robe, egWarrior).lo == nil, "a data row (Suggest) has no range")
+ns.Items[990004] = { slot = 11, cls = 4, sub = 0, stats = {}, rs = true, rsp = 1, rsb = 10, rsMean = robe.rsMean }
+local ringed = Score.Build({ class = "WARRIOR", spec = "arms", level = 30, weights = { profile = "easygear" }, totals = {}, skills = {},
+	equipped = { [11] = { slot = 11, cls = 4, sub = 0, stats = { str = 2 } }, [12] = { slot = 11, cls = 4, sub = 0, stats = { str = 4 } } } })
+local unrolledRing = { itemID = 990004, slot = 11, cls = 4, sub = 0, rs = true, rsMean = robe.rsMean, stats = robe.rsMean }
+assert(Score.Judge(unrolledRing, ringed).other.slot == 12, "a data row has no range, so it keeps other")
+unrolledRing.link = "x"
+v = Score.Judge(unrolledRing, ringed)
+assert(v.lo and v.other == nil, "an unrolled link: the range, no other")
+assert(Score.Range(990003, egWarrior) == nil, "no such item")
+ns.Items[990003] = { slot = 5, cls = 4, sub = 1, stats = { armor = 20 } }
+assert(Score.Range(990003, egWarrior) == nil, "no pool")
 ns.Items, ns.SuffixPools, ns.Suffixes = items, pools, suffixes
 W.ns.WeightProfiles.leveling = fitted
 
@@ -398,6 +438,7 @@ local function data(file)
 	return t
 end
 local R = dofile(here .. "/wow.lua")(here .. "/..", { items = data("Items").Items, zones = data("Zones").Zones, class = "WARRIOR", level = 30 })
+R.ns.Suffixes = data("Items").Suffixes
 R.login()
 local RS, mods = R.ns.Score, R.ns.LevelMods
 local function fresh(class, key, level, equipped) return RS.Build({ class = class, spec = key, level = level, equipped = equipped or {}, totals = {}, skills = {} }) end
@@ -415,11 +456,12 @@ end
 -- Client items by link: equip location, class, subclass, stats; the head worn is a plain mail helm.
 local LINKS = {
 	["item:15550"] = { 15550, "INVTYPE_HEAD", 4, 3, { RESISTANCE0_NAME = 173 } },
-	["item:15550:0:0:0:0:0:1012"] = { 15550, "INVTYPE_HEAD", 4, 3, { RESISTANCE0_NAME = 173, ITEM_MOD_INTELLECT_SHORT = 9 } },
+	["item:15550::::::::27:1486::1:1:12729:1:28:5242:::::"] = { 15550, "INVTYPE_HEAD", 4, 3, { RESISTANCE0_NAME = 173, ITEM_MOD_INTELLECT_SHORT = 9 } },
+	["item:15550::::::::27:1486::1:1:9999:1:28:12729:::::"] = { 15550, "INVTYPE_HEAD", 4, 3, { RESISTANCE0_NAME = 173 } },
 	["item:990100"] = { 990100, "INVTYPE_HEAD", 4, 3, { RESISTANCE0_NAME = 140, ITEM_MOD_STAMINA_SHORT = 4 } },
 	["item:990101"] = { 990101, "INVTYPE_CHEST", 4, 3, {} },
 }
-local loaded = { ["item:15550"] = true, ["item:15550:0:0:0:0:0:1012"] = true, ["item:990100"] = true }
+local loaded = { ["item:15550"] = true, ["item:15550::::::::27:1486::1:1:12729:1:28:5242:::::"] = true, ["item:990100"] = true }
 C_Item = {
 	GetItemInfoInstant = function(link) local f = LINKS[link] return f[1], "Armor", "Mail", f[2], 0, f[3], f[4] end,
 	GetItemStats = function(link) return LINKS[link][5] end,
@@ -434,8 +476,11 @@ local link = RS.ForLink("item:15550")
 local row
 for _, r in ipairs(R.ns.Suggest.For(1, R.ns.Suggest.Context())) do if r.itemID == 15550 then row = r end end
 assert(row and near(link.gain, row.gain) and link.gain > 0 and link.upgrade, "15550: " .. link.gain .. " vs Suggest " .. (row and row.gain or 0))
-local entry = RS.FromLink("item:15550:0:0:0:0:0:1012")
+local entry = RS.FromLink("item:15550::::::::27:1486::1:1:12729:1:28:5242:::::")
 assert(entry.stats.int == 9 and entry.rsMean == nil and entry.rs == nil, "a rolled link keeps its stats")
+assert(RS.ForLink("item:15550::::::::27:1486::1:1:12729:1:28:5242:::::").lo == nil, "a rolled link has no roll range")
+-- 12729 after the bonus ids (count 1) is a modifier, not a roll.
+assert(RS.FromLink("item:15550::::::::27:1486::1:1:9999:1:28:12729:::::").rsMean, "a suffix id outside the bonus ids is no roll")
 
 -- An item the client has not loaded: judged, not cached; EG_ITEMS_LOADED drops the verdicts.
 local before = RS.ForLink("item:990101")

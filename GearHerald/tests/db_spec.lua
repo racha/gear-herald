@@ -20,6 +20,8 @@ assert(db.prefs.onlyZone == false and db.prefs.alertZone == true and db.debug ==
 assert(W.ns.DEFAULT_PREFS.alertOutdated == nil and W.ns.DEFAULT_PREFS.alertBags == nil, "retired prefs gone from the defaults")
 assert(db.prefs.solo == false and W.ns.DEFAULT_PREFS.solo == false and db.prefs.bestRoll == nil, "Extra survival: off")
 assert(db.prefs.arrowCorner == "BOTTOMLEFT" and db.prefs.arrowSize == "normal", "upgrade arrows: bottom left, normal size")
+assert(db.prefs.tips == "casual" and db.prefs.tipNow and db.prefs.tipDungeon and db.prefs.tipQuest and db.prefs.tipBuy, "Herald Tips: Casual, every kind on")
+assert(db.prefs.tipOnLevel and db.prefs.tipOnZone and db.prefs.tipOnDeath and db.prefs.tipOnLeave and db.prefs.tipOutgrown and db.prefs.tipOnAH == nil, "every trigger on, no AH trigger")
 local char = W.ns.Char()
 assert(char.spec == "auto" and next(char.alerted) == nil and next(char.collapsed) == nil and db.chars["Ann-Realm"] == char)
 assert(type(char.tracked) == "table" and #char.tracked == 0 and type(char.bank) == "table" and #char.bank == 0 and db.prefs.src.bank == "normal")
@@ -40,6 +42,13 @@ g, fixed = guideFixes({ done = true, extra = 1 })
 assert(g.done == true and g.extra == nil and fixed == "guide.extra", fixed)
 g, fixed = guideFixes("junk")
 assert(type(g) == "table" and g.done == nil and fixed == "guide", fixed)
+-- tipsIntro (UI/TipsIntro.lua): the same rules.
+GearHeraldDB = { version = 2, tipsIntro = { done = true, extra = 1 } }
+local intro, introFixes = W.ns.LoadDB()
+assert(intro.tipsIntro.done == true and table.concat(introFixes, ",") == "tipsIntro.extra", table.concat(introFixes, ","))
+GearHeraldDB = { version = 2, tipsIntro = { done = "x" } }
+intro, introFixes = W.ns.LoadDB()
+assert(intro.tipsIntro.done == nil and table.concat(introFixes, ",") == "tipsIntro.done", table.concat(introFixes, ","))
 -- Retired prefs (1.0.1): an upgrading player's alertOutdated/alertBags go without a fix or a repair line.
 GearHeraldDB = { version = 2, prefs = { alertOutdated = false, alertBags = true } }
 local retired, retiredFixes = W.ns.LoadDB()
@@ -107,6 +116,25 @@ end
 GearHeraldDB = { version = 4, prefs = { arrowCorner = "TOPRIGHT", arrowSize = "small" } }
 local arrowsKept, arrowFixes = bad.ns.LoadDB()
 assert(arrowsKept.prefs.arrowCorner == "TOPRIGHT" and arrowsKept.prefs.arrowSize == "small" and #arrowFixes == 0, "good values kept")
+-- Herald Tips: a bad mode is Casual again, a bad switch on; the per-character store keeps its three state words only.
+GearHeraldDB = { version = 4, prefs = { tips = "x", tipQuest = false, tipOnZone = "no" } }
+local tipsDB, tipFixes = bad.ns.LoadDB()
+assert(tipsDB.prefs.tips == "casual" and tipsDB.prefs.tipQuest == false and tipsDB.prefs.tipOnZone == true and table.concat(tipFixes, ",") == "prefs.tips,prefs.tipOnZone", table.concat(tipFixes, ","))
+GearHeraldDB = { version = 4, prefs = { tips = "detailed" }, chars = { ["Bo-Realm"] = { tips = { state = { ["quest:1"] = "told", ["now:2"] = "seen", ["buy:3"] = "gone", ["quest:4"] = "maybe", [5] = "told" }, last = -1, level = 70, deaths = { 1, "x", 3 }, deathAt = 9, extra = 1, collapsed = { now = true, ["dungeon:291"] = true, quest = "x", [3] = true } } } } }
+local tipChar, charFixes = bad.ns.LoadDB()
+local t = tipChar.chars["Bo-Realm"].tips
+assert(tipChar.prefs.tips == "detailed" and t.state["quest:1"] == "told" and t.state["now:2"] == "seen" and t.state["buy:3"] == "gone")
+assert(t.state["quest:4"] == nil and t.state[5] == nil and t.last == nil and t.level == nil and t.extra == nil and t.deathAt == 9)
+assert(#t.deaths == 2 and t.deaths[1] == 1 and t.deaths[2] == 3, "deaths: numbers only, in order")
+assert(t.collapsed.now == true and t.collapsed["dungeon:291"] == true and t.collapsed.quest == nil and t.collapsed[3] == nil, "collapsed tip groups: string ids = true kept")
+for _, fix in ipairs({ "tips.extra", "tips.state.quest:4", "tips.state.5", "tips.last", "tips.level", "tips.deaths", "tips.collapsed.quest", "tips.collapsed.3" }) do assert(table.concat(charFixes, ","):find(fix, 1, true), fix) end
+GearHeraldDB = { version = 4, chars = { ["Bo-Realm"] = { tips = "junk" } } }
+local _, junkFixes = bad.ns.LoadDB()
+assert(table.concat(junkFixes, ","):find("chars.Bo-Realm.tips", 1, true) and type(GearHeraldDB.chars["Bo-Realm"].tips.state) == "table", "a non-table store is rebuilt")
+-- A store from before the collapsible groups gets them empty, which is no repair.
+GearHeraldDB = { version = 4, chars = { ["Bo-Realm"] = { tips = { state = {} } } } }
+local _, oldFixes = bad.ns.LoadDB()
+assert(next(GearHeraldDB.chars["Bo-Realm"].tips.collapsed) == nil and not table.concat(oldFixes, ","):find("tips", 1, true), table.concat(oldFixes, ","))
 GearHeraldDB = b
 local ann = b.chars["Ann-Realm"]
 assert(ann.spec == "auto" and ann.alerted[5] == 20 and ann.alerted[30] == nil and ann.alerted.x == nil and ann.old == nil)
@@ -114,7 +142,7 @@ assert(ann.collapsed[5] == true and ann.collapsed[16] == true and ann.collapsed[
 assert(b.chars[3] == nil and b.chars["Bob-Realm"] == nil and bad.said("repaired %d+ damaged saved settings"))
 
 -- Tracked items: a damaged list keeps only the valid entries (no cap, no duplicate id within a spec, no stray keys), never
--- errors; an entry without a spec gets the logged-in character's class default (arms), silently.
+-- errors; an entry without a spec keeps none on "auto": talents are not readable yet, so no spec is guessed.
 local function e(id, extra)
 	local t = { id = id, slot = 1, src = "quest:166", added = 100, gain = 24 }
 	for k, v in pairs(extra or {}) do t[k] = v end
@@ -134,7 +162,7 @@ local fine = tracked({ tracked = { e(1), e(2) } })
 fine.login()
 local kept = fine.ns.db.chars["Ann-Realm"]
 assert(#kept.tracked == 2 and kept.tracked[1].id == 1 and kept.tracked[2].id == 2 and not fine.said("repaired"), "a good list is left alone")
-assert(kept.tracked[1].spec == "arms" and kept.tracked[2].spec == "arms", "pre-1.1.0 entries: the class default")
+assert(kept.tracked[1].spec == nil and kept.tracked[2].spec == nil, "pre-1.1.0 entries on auto: no guess")
 
 -- Per spec: the same item may be tracked once per spec; a saved spec override fills spec-less entries; a bad spec goes.
 local specs = tracked({ spec = "fury", tracked = { e(1), e(1, { spec = "prot" }), e(1, { spec = "fury" }), e(2, { spec = 5 }) } })
@@ -283,7 +311,7 @@ GearHeraldDB = v3.ns.db
 local reloaded = v3.ns.LoadDB()
 assert(reloaded.version == 4 and reloaded.prefs.solo == true, "a later choice stays")
 
--- A whole 1.0.0 save (version 2, every key it wrote): tracked items get the class spec, ignored items stay, the custom
+-- A whole 1.0.0 save (version 2, every key it wrote): tracked items stay without a spec, ignored items stay, the custom
 -- multipliers become "Warrior Arms custom", solo turns off, the 1.1.0 prefs arrive as defaults, no repair line, version 4.
 local SRC_1_0_0 = { quest = "prefer", vendor = "normal", ah = "normal", bank = "normal", world = "normal", rare = "normal", dungeon = "avoid", raid = "normal", craft = "normal", rep = "avoid", pvp = "never", event = "never", unknown = "avoid" }
 local V1 = new({
@@ -298,7 +326,7 @@ local V1 = new({
 V1.login()
 local v1, c1 = V1.ns.db, V1.ns.db.chars["Ann-Realm"]
 assert(v1.version == 4 and not V1.said("repaired"), "loads clean")
-assert(#c1.tracked == 2 and c1.tracked[1].spec == "arms" and c1.tracked[2].spec == "arms" and c1.tracked[1].gain == 24, "tracked items get the spec")
+assert(#c1.tracked == 2 and c1.tracked[1].spec == nil and c1.tracked[2].spec == nil and c1.tracked[1].gain == 24, "tracked items kept")
 assert(c1.ignored[202] == true and c1.ignored[303] == true and c1.alerted[5] == 20 and c1.collapsed[5] == true and c1.bank[1] == "|Hitem:7|h", "kept")
 assert(c1.weights.use.arms == "Warrior Arms custom" and v1.profiles["Warrior Arms custom"].stats.agi == 0 and c1.weights.mult == nil and c1.weights.profile == nil, "custom weights become a profile")
 local p1 = v1.prefs

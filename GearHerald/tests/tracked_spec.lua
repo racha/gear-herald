@@ -203,6 +203,40 @@ local step = { kind = "step", n = 2, step = { title = "Take the Titan Relic to t
 row = mock()
 gBox.init(row, step)
 assert(row.title.height == gBox.extent(nil, step) - 8 and row.title.height == 36, "a step title wraps to three lines")
+-- Live refresh: level, gear, settings, money, currency and loaded items reload the blocks of a visible view, keep both scroll
+-- positions and leave the Guide on its item; a load that only failed reloads nothing (its ask would go round without end).
+local reloads, kept, jumps, stubTrack = 0, 0, 0, ns.Track
+ns.Track = { List = stubTrack.List, Of = stubTrack.Of, Blocks = function()
+	reloads = reloads + 1
+	return { { id = 11, slot = 1, gainText = "Head +" .. reloads .. "%", label = "Quest", src = block.src, steps = block.steps }, b }
+end }
+ScrollBoxConstants = { RetainScrollPosition = "retain" }
+for _, x in ipairs({ list, gBox }) do
+	function x:SetDataProvider(rows, keep)
+		self.list = rows
+		if keep == "retain" then kept = kept + 1 end
+	end
+	function x:ScrollToElementDataIndex() jumps = jumps + 1 end
+end
+CharTracked.Build(host, { open = function() end, show = function() end, update = CharTracked.ShowGuide })
+list = boxes[3]
+function list:SetDataProvider(rows, keep)
+	self.list = rows
+	if keep == "retain" then kept = kept + 1 end
+end
+function host:IsVisible() return true end
+for _, event in ipairs({ "PLAYER_LEVEL_UP", "PLAYER_EQUIPMENT_CHANGED", "EG_PREFS_CHANGED", "PLAYER_MONEY", "CURRENCY_DISPLAY_UPDATE", "EG_ITEMS_LOADED" }) do
+	reloads, kept, jumps = 0, 0, 0
+	if event == "EG_ITEMS_LOADED" then W.fire("ITEM_DATA_LOAD_RESULT", 11, true) end
+	ns.Fire(event)
+	assert(reloads == 1, event .. ": reloaded once, got " .. reloads)
+	assert(CharTracked.Picked().gainText == "Head +1%" and kept == 2 and jumps == 0, event .. ": new gain, scroll kept")
+end
+W.fire("ITEM_DATA_LOAD_RESULT", 11, false)
+ns.Fire("EG_ITEMS_LOADED")
+assert(reloads == 1, "a failed load: nothing")
+host.IsVisible, ns.Track, ScrollBoxConstants = nil, stubTrack, {}
+
 -- Per spec, on the real store: each spec shows its own list; switching the spec chip (EG_SPEC_CHANGED) refills it.
 assert(loadfile(here .. "/../Track.lua"))("GearHerald", ns)
 C_Item.GetItemCount, C_Item.IsEquippedItem, time = function() return 0 end, function() return false end, function() return 1 end
@@ -295,6 +329,13 @@ assert(opened[2] == "slot 27 3" and not toast.shown, "obtained toast click: EG_S
 ns.Fire("EG_TRACKED_HERE", 28, { id = 28 }, { t = "drop" }, "drops from Edwin VanCleef")
 toast.scripts.OnClick(toast, "RightButton")
 assert(#opened == 2 and not toast.shown, "right click only dismisses")
+-- CharTracked.Toast: an entry with its own name, icon and event (the Herald Tips toast); its click fires that event.
+local tipsOpened = 0
+ns.On("EG_SHOW_TIPS", function() tipsOpened = tipsOpened + 1 end)
+CharTracked.Toast({ label = "Herald Tips", name = "3 upgrades", icon = 1, event = "EG_SHOW_TIPS", gainText = "Press C" })
+assert(said("Herald Tips") and said("3 upgrades"), "the tips toast")
+toast.scripts.OnClick(toast, "LeftButton")
+assert(tipsOpened == 1 and #opened == 2 and not toast.shown, "its click: EG_SHOW_TIPS")
 
 -- The secure button over the toast: clicks CharacterMicroButton while the window is closed, no secure action while it is
 -- open (a click would close it); its PostClick is the toast click; it hides on PLAYER_REGEN_DISABLED (the toast stays,

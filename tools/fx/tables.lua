@@ -8,7 +8,7 @@ local T = {}
 local api
 
 T.const = {}
-for _, name in ipairs({ "STAT", "STAT_IGNORED", "PCT_RATING", "AURA", "SCHOOL", "AURA_IGNORED", "BUDGET_SLOT" }) do T.const[name] = lib.buildConst(repo, name) end
+for _, name in ipairs({ "STAT", "STAT_IGNORED", "PCT_RATING", "AURA", "SCHOOL", "AURA_IGNORED", "BUDGET_SLOT", "RATING_MASK", "PARTIAL" }) do T.const[name] = lib.buildConst(repo, name) end
 T.const.SPELL_SCHOOLS = lib.buildNumber(repo, "SPELL_SCHOOLS")
 
 local function round2(v) return math.floor(v * 100 + 0.5) / 100 end

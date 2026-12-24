@@ -29,6 +29,14 @@ assert(not A.Upgrade({ canUse = true, upgrade = false, gain = 2 }), "below the t
 assert(not A.Upgrade({ canUse = false, reason = "level", fromLevel = 32, upgrade = true, gain = 40 }), "not wearable yet")
 assert(not A.Upgrade({ canUse = true, reason = "slot" }), "not gear")
 assert(not A.Upgrade(nil) and not A.Upgrade(false))
+-- Every source set to Never: the item is right here, so its gain counts as any other's.
+local function never(o)
+	local v = { canUse = true, upgrade = false, reason = "source" }
+	for k, x in pairs(o) do v[k] = x end
+	return v
+end
+assert(A.Upgrade(never({ gain = 74 })) and A.Upgrade(never({ gain = 1, empty = true })) and A.Upgrade(never({ gain = 1, lo = -8, hi = 31 })), "source Never: an upgrade here")
+assert(not A.Upgrade(never({ gain = 2 })) and not A.Upgrade(never({ gain = 0, empty = true })) and not A.Upgrade(never({ gain = 1, lo = -8, hi = 2 })), "source Never: still no upgrade")
 
 -- Behind: the worn item's required level against the player's level and the pref.
 assert(A.Behind(18, 30, 8) == "12 lv")
@@ -78,6 +86,10 @@ pick, soon = A.QuestPick({ later(10, 32), now(10) }, 30, 0)
 assert(pick == 2 and soon == nil, "a tie goes to the one wearable now")
 pick = A.QuestPick({ { canUse = false, reason = "class", gain = 50, upgrade = true } }, 30, 0)
 assert(pick == nil, "a class the player can't wear")
+pick, soon = A.QuestPick({ now(5), never({ canUse = false, fromLevel = 33, gain = 30 }) }, 30, 0)
+assert(pick == 2 and soon == 33, "level-gated with its source on Never")
+assert(A.Later(later(31, 27), 20, 0) == 27 and A.Later(later(31, 31), 20, 0) == nil and A.Later(later(31, 31), 20, 11) == 31, "Later: 10 levels, or the look-ahead")
+assert(A.Later(now(5), 20, 0) == nil and A.Later(nil, 20, 0) == nil and A.Later(later(31, 27), nil, 0) == nil, "Later: wearable, no verdict, no level")
 
 -- AHVerdict: element data is an index into the browse results.
 local results = {
@@ -172,17 +184,28 @@ GetInventoryItemLink, ns.Score.FromLink = realLink, realFrom
 -- the 22 px between the price cell and the icon; "+99%" is about 21.
 local function arialn10(text)
 	local w = 0
-	for c in text:gmatch(".") do w = w + (c == "%" and 7.2 or c == "+" and 4.8 or c:match("%d") and 4.6 or 6.5) end
+	-- "≤" measured like "+" (an assumption: its ARIALN width is unchecked).
+	for c in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do w = w + (c == "%" and 7.2 or (c == "+" or c == "≤") and 4.8 or c:match("%d") and 4.6 or 6.5) end
 	return w
 end
 assert(arialn10("+100%") > 22 and arialn10("+99%") <= 22, "the ceiling is needed and fits")
-ns.AHGainText = function(r) return r.empty and "New" or string.format("+%d%%", math.floor(r.gain + 0.5)) end
+-- As UI/AHTab.lua's.
+ns.AHGainText = function(r)
+	if r.empty then return "New" end
+	if r.hi and math.floor(r.lo + 0.5) ~= math.floor(r.hi + 0.5) then return "≤" .. math.floor(r.hi + 0.5) .. "%" end
+	return string.format("+%d%%", math.floor(r.gain + 0.5))
+end
 local mark = A.AHMark(now(12.4))
 assert(mark.text == "+12%" and mark.color == "GREEN_FONT_COLOR" and mark.arrow == nil and mark.font == "NumberFont_Shadow_Tiny", "gain text, no arrow")
 assert(A.AHMark(now(140)).text == "+99%" and A.AHMark(now(99.4)).text == "+99%", "ceiling")
 assert(A.AHMark({ canUse = true, upgrade = false, empty = true, gain = 3 }).text == "New", "empty slot")
 assert(A.AHMark({ canUse = true, upgrade = false, gain = 2 }) == nil and A.AHMark(nil) == nil, "no mark below the threshold")
 assert(arialn10(A.AHMark(now(500)).text) <= 22, "the widest text fits")
+-- An unrolled random suffix: the mark shows when its best roll is an upgrade, as "≤N%", at most "≤99%".
+local rs = { canUse = true, upgrade = false, gain = 1, lo = -8, hi = 31 }
+assert(A.Upgrade(rs) and not A.Upgrade({ canUse = true, upgrade = false, gain = 1, lo = -8, hi = 2.9 }) and not A.Upgrade({ canUse = false, hi = 31 }), "hi ≥ 3")
+assert(A.AHMark(rs).text == "≤31%", A.AHMark(rs).text)
+assert(A.AHMark({ canUse = true, upgrade = true, gain = 80, lo = 20, hi = 140 }).text == "≤99%" and arialn10("≤99%") <= 22, "capped, and fits")
 
 -- AH browse poll: a suffix row is judged from Blizzard's sample link, and its gain sits left of the row's icon.
 local judged = {}
@@ -271,5 +294,96 @@ ns.Fire("EG_PREFS_CHANGED")
 slotButton.IsVisible = function() return false end
 onUpdate(made[1], 0.1)
 assert(refreshed == 2, "the refresh after a change")
+
+-- Ignored items: no mark anywhere, and restoring brings it back at once.
+A.Mark("bagnon", theirs, "item:7")
+assert(mine.want == false, "item:7 is no upgrade")
+ns.Score.ForLink = function() return now(12) end
+A.Mark("bagnon", theirs, "item:7")
+assert(mine.want == true and A.IsUpgrade("item:7") == true)
+ns.Suggest.Ignore(7, true)
+A.Mark("bagnon", theirs, "item:7")
+assert(mine.want == false and A.IsUpgrade("item:7") == false, "ignored: no arrow")
+ns.Suggest.Ignore(7, false)
+A.Mark("bagnon", theirs, "item:7")
+assert(mine.want == true, "restored: the arrow is back")
+
+-- The quest pick skips an ignored reward; the AH mark goes too.
+local questLinks = { "item:7", "item:8" }
+ns.Score.ForLink = function(link) return now(link == "item:7" and 20 or 9) end
+QuestInfoFrame = { rewardsFrame = { RewardButtons = {}, IsVisible = function() return true end } }
+for i in ipairs(questLinks) do
+	QuestInfoFrame.rewardsFrame.RewardButtons[i] = { objectType = "item", type = "choice", Icon = {}, IsShown = function() return true end, GetID = function() return i end, GetFrameLevel = function() return 3 end, IsVisible = function() return true end }
+end
+function GetQuestItemLink(_, i) return questLinks[i] end
+local function questMark()
+	onUpdate(made[1], 0.1)
+	for i, b in ipairs(QuestInfoFrame.rewardsFrame.RewardButtons) do
+		for _, f in ipairs(made) do if f.group == "quest" and f.button == b and f.want then return i end end
+	end
+end
+ns.Fire("EG_PREFS_CHANGED")
+assert(questMark() == 1, "the best reward")
+ns.Suggest.Ignore(7, true)
+assert(questMark() == 2, "ignored: the next one")
+ns.Suggest.Ignore(7, false)
+assert(questMark() == 1, "restored")
+results[3].itemKey.itemID = 7
+box.ForEachFrame = function(_, fn) fn(baseRow) end
+AuctionHouseFrame = { BrowseResultsFrame = { ItemList = { IsVisible = function() return true end, ScrollBox = box } } }
+local function ahWant()
+	onUpdate(made[1], 0.2)
+	for _, f in ipairs(made) do if f.group == "ah" and f.button == baseRow then return f.want end end
+end
+assert(ahWant() == true, "AH mark")
+ns.Suggest.Ignore(7, true)
+assert(ahWant() == false, "ignored: no AH mark")
+ns.Suggest.Ignore(7, false)
+AuctionHouseFrame = nil
+
+-- An item not loaded on the first draw is asked for once, and its mark comes with EG_ITEMS_LOADED; one that fails to
+-- load is not asked for again by the refresh its failure fires.
+local loads, info = {}, {}
+C_Item.RequestLoadItemDataByID = function(id) loads[#loads + 1] = id end
+C_Item.GetItemInfo = function(link) return info[link], link end
+questLinks = { "item:70", "item:71" }
+ns.Fire("EG_PREFS_CHANGED")
+assert(questMark() == nil and #loads == 2 and loads[1] == 70, "both asked for: " .. #loads)
+ns.Fire("EG_PREFS_CHANGED")
+assert(questMark() == nil and #loads == 2, "once each while waiting")
+info["item:70"] = "Name"
+W.fire("ITEM_DATA_LOAD_RESULT", 70, true)
+assert(questMark() == 1, "loaded: marked")
+W.fire("ITEM_DATA_LOAD_RESULT", 71, false)
+questMark()
+questMark()
+assert(#loads == 2, "failed: not asked again")
+QuestInfoFrame = nil
+
+-- The AH and loot polls look again by themselves: an uncached item is asked for once, never through Suggest.Load (its
+-- EG_ITEMS_LOADED drops every cache), and gets its mark on a later poll. A vendor's own ask is not swallowed by theirs.
+local Load, viaSuggest = ns.Suggest.Load, {}
+ns.Suggest.Load = function(id) viaSuggest[#viaSuggest + 1] = id end
+loads, results[3].itemKey.itemID = {}, 80
+AuctionHouseFrame = { BrowseResultsFrame = { ItemList = { IsVisible = function() return true end, ScrollBox = box } } }
+assert(not ahWant() and not ahWant(), "AH item loading: no mark")
+assert(#loads == 1 and loads[1] == 80 and #viaSuggest == 0, "asked once, not through Suggest.Load")
+info["item:80"] = "Name"
+assert(ahWant() == true, "a later poll marks it")
+AuctionHouseFrame = nil
+local lootButton = { GetFrameLevel = function() return 3 end }
+local lootRow = { Item = lootButton, IsVisible = function() return true end, GetElementData = function() return { slotIndex = 1 } end }
+LootFrame = { IsVisible = function() return true end, ScrollBox = { GetView = function() return true end, ForEachFrame = function(_, fn) fn(lootRow) end } }
+function GetLootSlotLink() return "item:81" end
+local function lootWant()
+	onUpdate(made[1], 0.2)
+	for _, f in ipairs(made) do if f.group == "loot" and f.button == lootButton then return f.want end end
+end
+assert(not lootWant() and not lootWant() and #loads == 2 and loads[2] == 81 and #viaSuggest == 0, "loot: the same")
+A.IsUpgrade("item:81")
+assert(#viaSuggest == 1 and viaSuggest[1] == 81, "a bag or vendor item still loads through Suggest.Load")
+info["item:81"] = "Name"
+assert(lootWant() == true, "loot: marked on a later poll")
+LootFrame, ns.Suggest.Load = nil, Load
 
 io.stdout:write("arrows_spec: all checks passed\n")

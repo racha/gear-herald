@@ -1,14 +1,15 @@
 -- Gear Herald tracker store: the items the player tracks with "Get Item" (oldest first), per spec, the source each is
 -- tracked by and when one is done. No frames; UI/Tracker.lua draws it and UI/CharDetail.lua holds the button.
 -- An item is done when it is in the bags, equipped or in the saved bank snapshot (C_Item counts, never the loot chat: Forever
--- marks loot lines secret).
+-- marks loot lines secret). A random-suffix item is done only with a roll that is an upgrade for the entry's spec, judged
+-- while that spec is the current one; until then the entry stays, as if the item were not owned.
 --   Track.Key(src)           "t:id" of a source: quest:166 drop:644 vendor:167 object:50 craft:164 (profession) ah:0 world:0 bag:0.
 --   Track.List()             the live array { { id, slot, src = key, added, gain?, spec? } } of every spec (stored per character); do
 --                            not change it outside Track. An entry without spec (saved before 1.1.0) belongs to the current spec.
 --   Track.Of(specKey?)       the entries of that spec (default Spec.Current(), the page's spec chip), in tracking order.
 --   Track.Has(itemID, specKey?)  tracked for that spec (default the current one).
 --   Track.Add(row)           row = { itemID, slot, src, gain, empty? }, tracked for the current spec; the same item may be tracked for
---                            another spec too. true, or false and why: "tracked" | "owned" (already in your bags or worn: nothing
+--                            another spec too. true, or false and why: "tracked" | "owned" (done already: nothing
 --                            is tracked). Fires EG_TRACK_CHANGED.
 --   Track.Remove(itemID, specKey?)  that spec's entry, or with no specKey every spec's; true when one was tracked. Fires
 --                            EG_TRACK_CHANGED.
@@ -16,7 +17,7 @@
 --   Track.Blocks()           one table per entry of the current spec for the tracker: { id, slot, name?, quality?, gainText, stale, src, kind, label, steps, owned,
 --                            equipped, complete }. steps = {} without CharDetail.Steps. A source that died is replaced here
 --                            (EG_TRACK_CHANGED, one chat line).
---   Track.Check()            removes every entry (every spec) that is now in the bags or worn and announces it, once per item.
+--   Track.Check()            removes every entry (every spec) that is done and announces it, once per item.
 --   EG_TRACK_CHANGED         an item was added, removed or re-sourced.
 --   Track.Here(ctx)          pure: { { entry, src } } for the tracked items (every spec, one hit per item) that can be got in ctx.zone
 --                            (an instance from its entrance too): the tracked source first, then the others; other faction, a
@@ -56,6 +57,32 @@ local function current() return ns.Spec and ns.Spec.Current() end
 
 local function specOf(e) return e.spec or current() end
 
+local function rolls(id) return ((ns.Items or NONE)[id] or NONE).rs end
+
+-- The link that ends the entry, nil while there is none.
+local function doneLink(e)
+	local id, Score, Suggest = e.id, ns.Score, ns.Suggest
+	if not owned(id) then return nil end
+	if not rolls(id) then return "item:" .. id end
+	if specOf(e) ~= current() then return nil end
+
+	local best, gain
+	for _, list in ipairs({ Suggest.Bags(), Suggest.Bank() }) do
+		for _, entry in ipairs(list) do
+			local v = entry.itemID == id and ask(Score.ForLink, entry.link)
+			if v and v.upgrade and (not gain or v.gain > gain) then best, gain = entry.link, v.gain end
+		end
+	end
+	if best then return best end
+
+	-- A worn roll gains nothing over itself: it is good enough once the average roll would not beat it.
+	local st = Score.Current()
+	for slot, entry in pairs(st and st.worn or NONE) do
+		local average = entry.itemID == id and Score.FromLink("item:" .. id)
+		if average and not Score.Judge(average, st, slot).upgrade then return entry.link end
+	end
+end
+
 function Track.Key(src) return src.t .. ":" .. (src.id or src.prof or 0) end
 
 function Track.List() return list() end
@@ -76,7 +103,7 @@ end
 function Track.Add(row)
 	local id = row.itemID
 	if Track.Has(id) then return false, "tracked" end
-	if owned(id) then return false, "owned" end
+	if doneLink({ id = id }) then return false, "owned" end
 
 	local entries = list()
 	entries[#entries + 1] = { id = id, slot = row.slot, src = row.src and Track.Key(row.src) or nil, added = time(), gain = not row.empty and row.gain and math.floor(row.gain + 0.5) or nil, spec = current() }
@@ -139,12 +166,18 @@ local function itemName(id)
 	if ok and name and not ns.Secret(name) and not ns.Secret(quality) then return name, quality end
 end
 
-local function steps(src, e, ctx)
+-- have = false over an owned item: the roll the player has does not count, so its steps read as not owned.
+local function steps(src, e, ctx, have)
 	local detail, item = ns.CharDetail, (ns.Items or NONE)[e.id]
 	if not (detail and detail.Steps and detail.Env) then return nil end
 
 	local row = { itemID = e.id, slot = e.slot, rl = item and ns.Score.ReqLevel(item) or nil }
-	local ok, out = pcall(function() return detail.Steps(src, row, detail.Env(row, ctx)) end)
+	local ok, out = pcall(function()
+		local env = detail.Env(row, ctx)
+		if have ~= false or not owned(e.id) then return detail.Steps(src, row, env) end
+
+		return detail.Steps(src, row, setmetatable({ count = function(id) return id == e.id and 0 or env.count(id) end, equipped = function() return false end }, { __index = env }))
+	end)
 	if not ok then ns.debug("track steps %s: %s", tostring(e.id), tostring(out)) end
 	return ok and out or nil
 end
@@ -155,20 +188,21 @@ function Track.Blocks()
 
 	local ctx = ns.Suggest.Context()
 	for _, e in ipairs(entries) do
-		local id, have = e.id, owned(e.id)
+		local id, link = e.id, doneLink(e)
+		local have = link ~= nil
 		local src, changed = Track.Pick(e, sources(id), setmetatable({ owned = have }, { __index = ctx }))
 		local old = e.src
 		if changed then e.src, repicked = Track.Key(src), true end
 
 		local name, quality = itemName(id)
-		local built = steps(src, e, ctx)
+		local built = steps(src, e, ctx, have)
 		local kind, label = built and built.kind or ns.Effort.Kind(src, ctx), built and built.label
 		if changed and old and not have then ns.log(string.format("%s: the old way is gone, now via %s.", name or "An item", label or kind)) end
 
-		local verdict = ns.Score.ForLink("item:" .. id)
+		local verdict = ns.Score.ForLink(link or "item:" .. id)
 		out[#out + 1] = {
 			id = id, slot = e.slot, name = name, quality = quality, gainText = gainText(e, verdict), stale = stale(verdict, have),
-			src = src, kind = kind, label = label, steps = built and built.steps or {}, owned = have, equipped = not not ask(C_Item.IsEquippedItem, id), complete = have,
+			src = src, kind = kind, label = label, steps = built and built.steps or {}, owned = have, equipped = have and not not ask(C_Item.IsEquippedItem, id), complete = have,
 		}
 	end
 	if repicked then ns.Fire("EG_TRACK_CHANGED") end
@@ -275,9 +309,13 @@ local function deliver(e)
 end
 
 function Track.Check()
-	local entries, removed, got, seen = list(), {}, {}, {}
+	local entries, removed, got, seen, links = list(), {}, {}, {}, {}
 	for i = #entries, 1, -1 do
-		if owned(entries[i].id) then table.insert(removed, 1, table.remove(entries, i)) end
+		local id, link = entries[i].id, doneLink(entries[i])
+		if link then
+			links[id] = link
+			table.insert(removed, 1, table.remove(entries, i))
+		end
 	end
 	if not removed[1] then return end
 
@@ -288,7 +326,7 @@ function Track.Check()
 	end
 
 	for _, e in ipairs(got) do
-		local ok, verdict = pcall(ns.Score.ForLink, "item:" .. e.id)
+		local ok, verdict = pcall(ns.Score.ForLink, links[e.id])
 		e.gainText = gainText(e, ok and verdict or nil)
 	end
 	ns.Fire("EG_TRACK_CHANGED")
@@ -304,4 +342,5 @@ ns.On("PLAYER_REGEN_ENABLED", function()
 	announce(out)
 end)
 
-for _, event in ipairs({ "EG_BAGS_CHANGED", "PLAYER_EQUIPMENT_CHANGED", "PLAYER_ENTERING_WORLD" }) do ns.On(event, Track.Check) end
+-- The last two only matter to random-suffix items: a roll the client had not loaded, or one another spec waits for.
+for _, event in ipairs({ "EG_BAGS_CHANGED", "PLAYER_EQUIPMENT_CHANGED", "PLAYER_ENTERING_WORLD", "EG_ITEMS_LOADED", "EG_SPEC_CHANGED" }) do ns.On(event, Track.Check) end

@@ -26,6 +26,8 @@
 --   CharTracked.PadNodes()     the pad nodes (UI/Pad.lua) of the visible tracked rows and, while the Guide shows, its step
 --                              rows, map buttons, Untrack and Show in Gear Herald; {} before Build. The Guide's Back is
 --                              frame.back of BuildGuide's frame.
+--   CharTracked.Opener(onClick)  our secure button that opens the Character window on click (hidden; nil without the micro button).
+--   CharTracked.Toast(e)       queues a toast: e = { label, name, gainText, icon, event } (no item); a left click fires e.event.
 local _, ns = ...
 local CharTracked = {}
 ns.CharTracked = CharTracked
@@ -560,9 +562,21 @@ local function schedule()
 	end))
 end
 
-for _, event in ipairs({ "EG_TRACK_CHANGED", "EG_SPEC_CHANGED", "BAG_UPDATE_DELAYED", "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED", "EG_AH_SCANNED" }) do
-	ns.On(event, schedule)
-end
+local EVENTS = {
+	"EG_TRACK_CHANGED", "EG_SPEC_CHANGED", "BAG_UPDATE_DELAYED", "QUEST_LOG_UPDATE", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED", "EG_AH_SCANNED",
+	"PLAYER_LEVEL_UP", "PLAYER_EQUIPMENT_CHANGED", "EG_PREFS_CHANGED", "PLAYER_MONEY", "CURRENCY_DISPLAY_UPDATE",
+}
+for _, event in ipairs(EVENTS) do ns.On(event, schedule) end
+-- A failed load fires EG_ITEMS_LOADED too, and scoring asks for the item again: following it would go round without end. So
+-- only one after an item that did land counts.
+local landed = false
+ns.On("ITEM_DATA_LOAD_RESULT", function(_, ok) if ok then landed = true end end)
+ns.On("EG_ITEMS_LOADED", function()
+	if not landed then return end
+
+	landed = false
+	schedule()
+end)
 
 ---------------------------------------------------------------------------------------------------------------------
 -- Gear obtained toast (also "Tracked gear here"): LootWonAlertFrameTemplate's layout (AlertFrameSystems.xml) on our own frame, one at a time.
@@ -592,6 +606,7 @@ local function opener(onClick)
 	b:Hide()
 	return b
 end
+CharTracked.Opener = opener
 
 -- AlertFrame's own spot (AlertFrames.xml BOTTOM 0, 128), for the toast and the button over it.
 local function spot(frame)
@@ -631,7 +646,7 @@ local function toastClick(_, mouse)
 	if mouse ~= "LeftButton" then return end
 
 	-- EG_SHOW_SLOT needs the slot; without one the page just opens, since the secure button may have opened the window.
-	ns.Fire((e.label and "EG_SHOW_TRACKED") or (e.slot and "EG_SHOW_SLOT") or "EG_TOGGLE_WINDOW", e.id, e.slot)
+	ns.Fire(e.event or (e.label and "EG_SHOW_TRACKED") or (e.slot and "EG_SHOW_SLOT") or "EG_TOGGLE_WINDOW", e.id, e.slot)
 end
 
 local function fadeOut(group, delay, order)
@@ -708,11 +723,12 @@ showToast = function()
 
 	local e = table.remove(queue, 1)
 	toast.entry = e
-	local name, quality = itemInfo(e.id)
+	local name, quality
+	if e.id then name, quality = itemInfo(e.id) end
 	local color = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
-	toast.name:SetText(name or RETRIEVING_ITEM_INFO)
+	toast.name:SetText(e.name or name or RETRIEVING_ITEM_INFO)
 	toast.name:SetTextColor(color and color.r or 1, color and color.g or 1, color and color.b or 1)
-	toast.icon:SetTexture(C_Item.GetItemIconByID(e.id))
+	toast.icon:SetTexture(e.icon or C_Item.GetItemIconByID(e.id))
 	toast.border:SetAtlas((LOOT_BORDER_BY_QUALITY or NONE)[quality] or "loottoast-itemborder-white", true)
 	-- "Tracked gear here" carries a long source line ("Quest: Earthen Echo") that ran over the label at the top right
 	-- (in game 2026-11-25), so it goes under the name, left-aligned and truncated; the gain keeps the label's row.
@@ -744,6 +760,11 @@ showToast = function()
 	toast:Show()
 	cover(true)
 	toast.anim:Play()
+end
+
+function CharTracked.Toast(e)
+	queue[#queue + 1] = e
+	showToast()
 end
 
 ns.On("EG_GEAR_OBTAINED", function(id, e)

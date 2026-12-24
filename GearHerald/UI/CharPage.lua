@@ -10,10 +10,12 @@
 --   CharPage.Model(ctx, worn, behind, top)  pure: { upgrades, lagging, slots = { { slot, worn, behind, twoHand,
 --                            pair?, upgrades = rows } } } in paperdoll order. top(slot, n) defaults to ns.Suggest.Top
 --                            (else Suggest.For); rows are capped at prefs.perSlot and kept only when they land on slot.
---   CharPage.Elements(model, collapsed)  pure: the list's elements, { slot = entry } then { row, slot } per upgrade
---                            unless collapsed[slot].
+--   CharPage.Elements(model, collapsed, tips?)  pure: the list's elements, { slot = entry } then { row, slot } per upgrade
+--                            unless collapsed[slot]; first a { tips = tips } Herald Tips row when tips = { total, new }
+--                            has a total above 0.
 --   CharPage.PadBack(state) -> "popup"|"confirm"|"back"|"upgrades"|"pass"   pure: what B does on the page; state =
---                            { popup, confirm, compactDetail, settings, tracked }, first set wins in that order.
+--                            { popup, confirm, compactDetail, tips, settings, tracked }, first set wins in that order (tips:
+--                            "back", the Tips view closes to the list).
 --   Gamepad (UI/Pad.lua): R1 on the last native tab opens the page; the page layer walks the
 --                            header, the open view and the detail; B per PadBack ("upgrades" in the weights editor returns
 --                            to settings), X Tracking, Y Settings, L1 back to the native tab; the chip popup is a modal
@@ -36,6 +38,8 @@
 --                            longer tracked opens the view as the Tracking tab does. Arms the page with "Press C to see <item>" when closed.
 --   EG_SHOW_SLOT(itemID, slot)  the upgrade list with that slot's group open and scrolled to, the item selected while it is
 --                            still listed (the Gear obtained toast click). Armed the same way.
+--   EG_SHOW_TIPS             the Tips view (UI/Tips.lua) inside the List tab; armed with "Press C to see your tips" when closed.
+--   EG_ARM_TIPS, EG_DISARM_TIPS  arm the next C for the Tips view silently (the tips callout), or drop that arm.
 local _, ns = ...
 local CharPage = {}
 ns.CharPage = CharPage
@@ -54,6 +58,7 @@ local PAIR = { [11] = 12, [12] = 11, [13] = 14, [14] = 13 }
 local TWO_HAND_TEXT = "Two-hand equipped"
 local NO_UPGRADES = "No upgrades within your limits. Open Settings to raise Max effort or allow more sources."
 local NO_UPGRADES_HERE = "No upgrades in this zone. Untick Only this zone to see the rest."
+local TIPS_HELP = "Now and then Gear Herald points out gear you can go get: when you level up, when a new dungeon opens for your level, and when you enter a new zone.\n\nEach tip can be tracked like any upgrade. Dismiss one with its X, or a whole group (a dungeon for good) with the X on its header. Settings turns a whole kind off."
 
 
 function CharPage.Model(ctx, worn, behind, top)
@@ -106,8 +111,9 @@ function CharPage.AHStatus(model, last, now, bindOf)
 	return text, false
 end
 
-function CharPage.Elements(model, collapsed)
+function CharPage.Elements(model, collapsed, tips)
 	local out = {}
+	if tips and (tips[1] or 0) > 0 then out[1] = { tips = tips } end
 	for _, d in ipairs(model.slots) do
 		out[#out + 1] = { slot = d }
 		if not collapsed[d.slot] then
@@ -120,7 +126,7 @@ end
 function CharPage.PadBack(state)
 	if state.popup then return "popup" end
 	if state.confirm then return "confirm" end
-	if state.compactDetail then return "back" end
+	if state.compactDetail or state.tips then return "back" end
 	if state.settings or state.tracked then return "upgrades" end
 	return "pass"
 end
@@ -237,7 +243,7 @@ CharPage.GainText = gainText
 -- Page
 
 local button, panel, list, upgradesView, settingsView, scrollBox, detail, leftBlock, rightBlock, chip, popup, footer
-local model, ctx, worn, elements, sel, selRow, compact, settings, pendingOpen, pending, want, pendingWant
+local model, ctx, worn, elements, sel, selRow, compact, settings, pendingOpen, pending, want, pendingWant, tipsView, tipsOpen, tipRow
 local faded, ownCollapsed, legendHooked = {}, {}, {}
 local tabLayer, pageLayer, padQueued, glyphFaded, navFaded
 
@@ -348,9 +354,11 @@ local function showDetail()
 	padRefresh()
 	local open = paneOpen()
 	local picked = tracked and guidePane ~= nil and ns.CharTracked.Picked() ~= nil
-	local inList = not open and compact and not settings and (picked or (not tracked and selRow ~= nil))
+	local shownRow = tipsOpen and tipRow or (not tipsOpen and selRow or nil)
+	local inList = not open and compact and not settings and (picked or (not tracked and shownRow ~= nil))
 	local pane = open or inList
-	upgradesView:SetShown(not settings and not tracked and not inList)
+	upgradesView:SetShown(not settings and not tracked and not tipsOpen and not inList)
+	tipsView:SetShown(tipsOpen and not inList)
 	settingsView:SetShown(settings)
 	trackedView:SetShown(tracked and not inList)
 	if guidePane then guidePane:SetShown(pane and picked) end
@@ -367,12 +375,18 @@ local function showDetail()
 	detail:SetFrameLevel(level)
 	if open and settings then return ns.CharDetail.Help("Settings", "Changes apply right away.\n\nItem sources: QuestieDB by the Questie team (GPL-3).") end
 	if tracked then return ns.CharDetail.Help("Tracked gear", "Pick an upgrade and press Get Item in its detail: the steps to get it show here.") end
+	-- Not "tipRow and Show(tipRow) or Help(...)": Show returns nothing, so Help ran right after it and the card click
+	-- seemed to do nothing.
+	if tipsOpen and tipRow then return ns.CharDetail.Show(tipRow) end
+	if tipsOpen then return ns.CharDetail.Help("Herald Tips", TIPS_HELP) end
 	if selRow then return ns.CharDetail.Show(selRow) end
 	ns.CharDetail.Clear(model and model.upgrades == 0 and (ns.db and ns.db.prefs.onlyZone and NO_UPGRADES_HERE or NO_UPGRADES) or nil)
 end
 
+local function tipsCount() return ns.Tips and { ns.Tips.Count() } or nil end
+
 local function fill()
-	elements = CharPage.Elements(model, collapsedStore())
+	elements = CharPage.Elements(model, collapsedStore(), tipsCount())
 	scrollBox:SetDataProvider(CreateDataProvider(elements), ScrollBoxConstants.RetainScrollPosition)
 	padRefresh()
 end
@@ -549,6 +563,17 @@ local function updateChip()
 	chip.auto:SetShown(not char or char.spec == "auto")
 end
 
+-- The open tip's row out of the new list, nil when it left; the old one while the list is being built.
+local function freshTip()
+	if not (tipRow and ns.Tips) then return tipRow end
+
+	local tips, ready = ns.Tips.List()
+	if not ready then return tipRow end
+	for _, tip in ipairs(tips) do
+		for _, r in ipairs(tip.rows) do if r.itemID == tipRow.itemID and r.slot == tipRow.slot then return r end end
+	end
+end
+
 local schedule, combatDirty
 
 local function refresh()
@@ -561,8 +586,14 @@ local function refresh()
 	local text, stale = CharPage.AHStatus(model, ns.AH and ns.AH.LastScan(), time(), CharPage.Bind)
 	footer:SetText(text)
 	footer:SetTextColor((stale and ORANGE_FONT_COLOR or GRAY_FONT_COLOR):GetRGB())
-	elements = CharPage.Elements(model, collapsedStore())
+	elements = CharPage.Elements(model, collapsedStore(), tipsCount())
+	-- keepSelection sets compact for the upgrade list's own selection; with the Tips view open it is the tip's.
+	local tipCompact = compact
 	keepSelection()
+	if tipsOpen then
+		tipRow = freshTip()
+		compact = tipRow ~= nil and tipCompact
+	end
 	fill()
 	showDetail()
 end
@@ -595,6 +626,10 @@ end
 
 local function backToList()
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
+	if tipsOpen then
+		tipRow, compact = nil, false
+		return showDetail()
+	end
 	sel, selRow, compact = nil, nil, false
 	fill()
 	showDetail()
@@ -624,13 +659,21 @@ local function updateTabs()
 		tab.selected = name == current
 		tabLook(tab)
 	end
-	zoneCheck:SetShown(current == "list")
+	zoneCheck:SetShown(current == "list" and not tipsOpen)
 	zoneCheck:SetChecked(ns.db and ns.db.prefs.onlyZone)
+end
+
+-- Every way out of the Herald Tips view that opens something else. compact goes only when it was the tip's; what opens next
+-- sets its own.
+local function leaveTips()
+	if tipsOpen then compact = false end
+	tipsOpen, tipRow = false, nil
 end
 
 -- Called from EG_SHOW_ITEM once the page is up; want is read by keepSelection during this refresh only.
 local function selectItem(key)
 	settings = false
+	leaveTips()
 	updateTabs()
 	want, sel = key, key
 	refresh()
@@ -639,10 +682,10 @@ end
 
 -- compact off: in the collapsed frame a tab leaves an open detail for the view it switches to.
 local function selectTab(name)
-	if name == currentTab() then return end
+	if name == currentTab() and not tipsOpen then return end
 
 	PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
-	settings, tracked, compact = name == "settings", name == "tracking", false
+	settings, tracked, compact, tipsOpen, tipRow = name == "settings", name == "tracking", false, false, nil
 	if tracked then ns.CharTracked.Reset() end
 	updateTabs()
 	showDetail()
@@ -668,6 +711,7 @@ end
 -- more, the rows alone.
 local function showTracked(id)
 	tracked, settings = true, false
+	leaveTips()
 	compact = ns.CharTracked.Select(id) and not paneOpen()
 	updateTabs()
 	showDetail()
@@ -676,11 +720,67 @@ end
 -- The Gear obtained toast click: sel without want, so an item that left the list falls back quietly.
 local function showSlot(id, slot)
 	tracked, settings = false, false
+	leaveTips()
 	updateTabs()
 	collapsedStore()[slot] = nil
 	sel = slot .. ":" .. id
 	refresh()
-	scrollBox:ScrollToElementDataByPredicate(function(e) return not e.row and e.slot.slot == slot end, ScrollBoxConstants.AlignBegin)
+	scrollBox:ScrollToElementDataByPredicate(function(e) return not e.row and e.slot ~= nil and e.slot.slot == slot end, ScrollBoxConstants.AlignBegin)
+end
+
+-- The Herald Tips view in the list area; what it lists counts as seen.
+local function showTips()
+	settings, tracked, tipsOpen, compact, tipRow = false, false, true, false, nil
+	updateTabs()
+	showDetail()
+	if ns.Tips then ns.Tips.Seen() end
+end
+
+local function closeTips()
+	leaveTips()
+	updateTabs()
+	fill()
+	showDetail()
+end
+
+-- A card was clicked: its detail in the right pane, or (collapsed) over the list with Back to the Tips view.
+local function openTip(row)
+	tipRow, compact = row, not paneOpen()
+	showDetail()
+end
+
+-- The Herald Tips row atop the List: the slot header's art with a gold edge, the count of tips not seen yet.
+local function initTipsRow(row, e)
+	if not row.band then
+		row.band = row:CreateTexture(nil, "BACKGROUND")
+		row.band:SetAtlas("common-button-list-collapseExpand")
+		row.band:SetAllPoints()
+		row.band:SetVertexColor(1, 0.82, 0)
+		local glow = row:CreateTexture(nil, "HIGHLIGHT")
+		glow:SetAtlas("common-button-list-collapseExpand")
+		glow:SetAllPoints()
+		glow:SetBlendMode("ADD")
+		glow:SetAlpha(0.3)
+		local icon = row:CreateTexture(nil, "ARTWORK")
+		icon:SetTexture(ICON)
+		icon:SetSize(20, 20)
+		icon:SetPoint("LEFT", 8, 0)
+		local title = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		title:SetPoint("LEFT", icon, "RIGHT", 6, 0)
+		title:SetText("Herald Tips")
+		row.new = row:CreateFontString(nil, "OVERLAY", "GameFontGreenSmall")
+		row.new:SetPoint("LEFT", title, "RIGHT", 6, 0)
+		local hint = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		hint:SetPoint("RIGHT", -10, 0)
+		hint:SetText("Upgrades you can go get")
+		row:SetScript("OnClick", function()
+			PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
+			showTips()
+		end)
+	end
+	local new = e.tips[2] or 0
+	row.new:SetText(new .. " new")
+	row.new:SetShown(new > 0)
 end
 
 -- Show in Gear Herald: the upgrade list with that item selected, its group opened and scrolled to.
@@ -904,13 +1004,17 @@ end
 
 local function padState()
 	local box = ns.CharDetail.Confirm()
-	return { popup = popup:IsShown(), confirm = box and box:IsShown(), compactDetail = backButton() ~= nil, settings = settings, tracked = tracked }
+	return { popup = popup:IsShown(), confirm = box and box:IsShown(), compactDetail = backButton() ~= nil, tips = tipsOpen, settings = settings, tracked = tracked }
 end
 
 local BACK = {
 	popup = function() popup:Hide() end,
 	confirm = function() ns.CharDetail.Confirm():Hide() end,
-	back = function() backButton():Click() end,
+	back = function()
+		local b = backButton()
+		if b then return b:Click() end
+		closeTips()
+	end,
 	-- In the weights editor B goes back to the settings list first.
 	upgrades = function()
 		if settings and ns.CharSettings.Back() then return end
@@ -936,7 +1040,8 @@ local function upgradeNodes()
 	scrollBox:ForEachFrame(function(f, e)
 		local index = scrollBox:FindElementDataIndex(e)
 		if e.row then out[#out + 1] = { region = f, key = f.key, box = scrollBox, index = index, row = true, select = function() padPick(f) end } end
-		if not e.row then out[#out + 1] = { region = f, key = "slot:" .. e.slot.slot, box = scrollBox, index = index } end
+		if e.tips then out[#out + 1] = { region = f, key = "tips", box = scrollBox, index = index, select = showTips } end
+		if e.slot and not e.row then out[#out + 1] = { region = f, key = "slot:" .. e.slot.slot, box = scrollBox, index = index } end
 	end)
 	return out
 end
@@ -946,7 +1051,7 @@ local function pageNodes()
 	local out = { { region = chip, key = "chip" } }
 	for _, def in ipairs(TABS) do out[#out + 1] = { region = pageTabs[def[1]], key = "tab:" .. def[1] } end
 	out[#out + 1] = { region = zoneCheck, key = "zone" }
-	local view = settings and ns.CharSettings.PadNodes() or tracked and ns.CharTracked.PadNodes() or upgradeNodes()
+	local view = settings and ns.CharSettings.PadNodes() or tracked and ns.CharTracked.PadNodes() or tipsOpen and ns.CharTips and ns.CharTips.PadNodes() or upgradeNodes()
 	for _, node in ipairs(view) do out[#out + 1] = node end
 	for _, node in ipairs(ns.CharDetail.PadNodes()) do out[#out + 1] = node end
 	local back = backButton()
@@ -1140,7 +1245,7 @@ end
 local function showPage()
 	if not CharacterFrame:IsShown() or panel:IsShown() then return end
 
-	sel, selRow, compact, settings, tracked = nil, nil, false, false, false
+	sel, selRow, compact, settings, tracked, tipsOpen, tipRow = nil, nil, false, false, false, false, nil
 	updateTabs()
 	anchor()
 	fadeBlizzardPage()
@@ -1274,7 +1379,9 @@ local function build()
 	-- Headers are Buttons and upgrade rows Frames, so the two kinds pool apart.
 	upgradesView = CreateFrame("Frame", nil, list)
 	upgradesView:SetAllPoints()
-	scrollBox = CharPage.ScrollList(upgradesView, function(_, e) return e.row and 26 or 28 end, function(factory, e)
+	-- The Herald Tips row is a CheckButton so it pools apart from both.
+	scrollBox = CharPage.ScrollList(upgradesView, function(_, e) return e.tips and 30 or e.row and 26 or 28 end, function(factory, e)
+		if e.tips then return factory("CheckButton", initTipsRow) end
 		if e.row then return factory("Frame", initRow) end
 		factory("Button", initHeader)
 	end)
@@ -1289,6 +1396,10 @@ local function build()
 		ns.CharTracked.Build(trackedView, { open = openTracked, show = showInList, update = function() if panel:IsShown() then showDetail() end end })
 		guidePane = ns.CharTracked.BuildGuide(panel, backToList)
 	end
+	tipsView = CreateFrame("Frame", nil, list)
+	tipsView:SetAllPoints()
+	tipsView:Hide()
+	if ns.CharTips then ns.CharTips.Build(tipsView, { open = openTip, back = closeTips, settings = function() selectTab("settings") end }) end
 
 	buildChip()
 	buildTabs()
@@ -1480,9 +1591,19 @@ ns.On("EG_SHOW_SLOT", function(itemID, slot)
 	whenShown(function() showSlot(itemID, slot) end, seeText(itemID))
 end)
 
+ns.On("EG_SHOW_TIPS", function()
+	if not panel then return end
+
+	whenShown(showTips, padOn() and "Open the Character window to see your tips in Gear Herald." or "Press C to see your tips in Gear Herald.")
+end)
+
+-- The tips callout: the next C opens on the Tips view, without a chat line (the callout says Press C).
+ns.On("EG_ARM_TIPS", function() if panel and not CharacterFrame:IsShown() then pendingOpen, pendingWant = true, showTips end end)
+ns.On("EG_DISARM_TIPS", function() if pendingWant == showTips then pendingOpen, pendingWant = false, nil end end)
+
 local EVENTS = {
 	"PLAYER_EQUIPMENT_CHANGED", "EG_BAGS_CHANGED", "PLAYER_LEVEL_UP", "TRAIT_CONFIG_UPDATED", "EG_AH_SCANNED", "EG_SPEC_CHANGED",
-	"EG_PREFS_CHANGED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN", "ZONE_CHANGED_NEW_AREA",
+	"EG_PREFS_CHANGED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN", "ZONE_CHANGED_NEW_AREA", "EG_TIPS_CHANGED",
 }
 for _, event in ipairs(EVENTS) do ns.On(event, schedule) end
 ns.On("PLAYER_REGEN_ENABLED", function()

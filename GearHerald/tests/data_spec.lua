@@ -348,6 +348,14 @@ assert(stats(270275).ap == 14 and not stats(270275).rap, "270275 attack power")
 assert(Items[273645].sub == 1 and stats(273645).armor == 35, "273645 cloth armor")
 assert(stats(9609).sp == 5 and stats(9609).spi == 6 and stats(9609).armor == 68, "9609 live stats")
 assert(stats(16690).heal == 20 and stats(16690).spdmg == 7 and not stats(16690).sp, "16690 healing and damage")
+-- Combat rating auras (189) are stats, without the half that needs water or mountains: Stillwater Striders, Talusguard Legplates.
+assert(stats(278930).crit == 14 and stats(278920).block == 5, "278930 crit, 278920 block")
+-- A bonus for one kind of area is no permanent stat: Fang of the Forlorn, Sporebloom Bracers, Fallen Grove Sabatons, Girdle of
+-- Living Granite, Phantomspeaker Mask.
+assert(stats(278223).heal == 184 and stats(278223).spdmg == 61 and not stats(278250).hp5 and not stats(278253).mp5, "278223, 278250, 278253 area bonus")
+assert(stats(278268).heal == 40 and stats(278268).spdmg == 13 and stats(278450).heal == 35 and stats(278450).spdmg == 12, "278268, 278450 area bonus")
+-- Off-hand-only hit (Vaelorian's Clutches) is no plain hit; only the specs with an off-hand weapon get their share, from Effects.lua.
+assert(not stats(278264).hit, "278264 off-hand hit")
 -- In neither the Forever ItemSparse nor the harvest: not on Forever.
 assert(not Items[227868] and not Items[221027], "227868/221027 not on Forever")
 
@@ -365,9 +373,9 @@ if hasTools then
 end
 
 -- Level-30 Infernal event copies (seasonal.lua copyNpcs): 288900 is one (Lawbringer Boots 288885 is not in the live client);
--- Thunderfury's level-45 copy (289294) has no Infernal link and is not.
+-- Thunderfury's level-45 copy (289294) drops from Super Hogger (278256), who also drops event copies, so it is one too.
 for _, s in ipairs(Items[288900].src) do assert(s.evt == true, "288900 source without evt") end
-for _, s in ipairs(Items[289294].src) do assert(not s.evt, "289294 tagged as an event") end
+for _, s in ipairs(Items[289294].src) do assert(s.evt == true and s.id == 278256, "289294 should be Super Hogger's event drop") end
 
 -- Enchants: an effect (stats, weapon damage or a proc) and its ways, each an enchanter's spell (skill) or an item (rl, sources).
 local Enchants = assert(ns.Enchants, "ns.Enchants missing")
@@ -516,6 +524,10 @@ for id, name in pairs(ItemNames) do assert(not name:find("^%d+ [EGB]%a+ "), id .
 do
 	local fx = {}
 	assert(loadfile(root .. "/Data/Effects.lua"))("GearHerald", fx)
+	local offHand, strikes = fx.Effects[278264][1], fx.Effects[278218][1]
+	assert(offHand.s == "hit" and offHand.by.combat < 5 and offHand.by.fury and not (offHand.by.arms or offHand.by.melee or offHand.by.ranged), "278264 off-hand hit by spec")
+	assert(strikes.k == "xatk" and strikes.by.fury > strikes.by.tank and strikes.by.tank > 0 and not fx.FxLeft[278218], "278218 strikes again")
+	assert(not fx.Effects[18470] and not fx.Effects[278915], "area-only Spirit and Strength")
 	for _, t in ipairs({ "Effects", "FxLeft" }) do
 		for id in pairs(assert(fx[t], "ns." .. t .. " missing")) do assert(Items[id], "ns." .. t .. " " .. id .. " is not in Items") end
 	end

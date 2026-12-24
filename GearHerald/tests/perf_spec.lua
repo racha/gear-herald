@@ -84,4 +84,35 @@ for _ = 1, 10 do assert(Suggest.All() == after and Score.ForLink("|Hitem:3|h")) 
 assert(builds == perRebuild, ("%d builds after the rebuild"):format(builds - perRebuild))
 assert(Score.ForLink("|Hitem:3|h") ~= verdict, "the verdict reads the new bags")
 
+-- Herald Tips on the full data: one look-ahead scan (16 run, one per frame) and one Until (up to 12 scans in one frame).
+local full, zonesFull = {}, {}
+assert(loadfile(here .. "/../Data/Items.lua"))("GearHerald", full)
+assert(loadfile(here .. "/../Data/Zones.lua"))("GearHerald", zonesFull)
+-- Until scores the item from its link: the chest answers as a chest of its own armor type.
+local chestItem = {
+	GetItemInfoInstant = function(link)
+		local id = tonumber(link:match("item:(%d+)"))
+		return id, "Armor", "", "INVTYPE_CHEST", 0, 4, full.Items[id].sub
+	end,
+	GetItemStats = function() return nil end, GetItemInfo = function() return nil end, RequestLoadItemDataByID = function() end,
+}
+local F = dofile(here .. "/wow.lua")(here .. "/..", { items = full.Items, zones = zonesFull.Zones, class = "PALADIN", level = 30, points = { 0, 0, 20 }, item = chestItem })
+for _, file in ipairs({ "Track.lua", "Tips.lua" }) do assert(loadfile(here .. "/../" .. file))("GearHerald", F.ns) end
+F.login()
+local FS = F.ns.Suggest
+FS.All()
+local aheadCtx, t0, worst = FS.Context(35), os.clock(), 0
+for slot = 1, 18 do
+	local s0 = os.clock()
+	FS.For(slot, aheadCtx)
+	worst = math.max(worst, (os.clock() - s0) * 1000)
+end
+local scans = (os.clock() - t0) * 1000
+local chest = FS.For(5, FS.Context(30))[1]
+t0 = os.clock()
+local lasts = F.ns.Tips.Until(chest, FS.Context(30))
+local untilMs = (os.clock() - t0) * 1000
+io.stdout:write(string.format("perf_spec: Herald Tips look-ahead: 16 scans %.0f ms (worst one %.0f ms), one Until %.0f ms\n", scans, worst, untilMs))
+assert(lasts ~= false and worst < 100 and untilMs < 500, "a frame's job stays small")
+
 io.stdout:write("perf_spec: all checks passed\n")

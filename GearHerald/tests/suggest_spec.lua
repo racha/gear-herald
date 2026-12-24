@@ -67,7 +67,8 @@ local srcs = chest[1].srcs
 assert(#srcs == 2 and srcs[1].t == "drop" and srcs[1].effort == 3 and srcs[2].t == "vendor" and srcs[2].effort == 5 and chest[1].src == srcs[1])
 assert(srcs[1] ~= items[101].src[1] and items[101].src[1].effort == nil, "copies, data untouched")
 assert(chest[2].empty == false and #chest[2].srcs == 1)
-assert(math.abs(chest[2].gain - W.ns.Score.Pct(5, 5, 20)) < 1e-9 and chest[1].effort == 3)
+local agiW = W.ns.Score.WeightsFor("ROGUE", "combat", 20).agi
+assert(math.abs(chest[2].gain - W.ns.Score.Pct(5 * agiW, 5 * agiW, 20)) < 1e-9 and chest[1].effort == 3)
 -- Equal gain: the easier source first; Avoid on vendors flips the tie, but never lifts a smaller gain over a bigger one.
 assert(ids(Suggest.For(4, ctx())) == "196,195", ids(Suggest.For(4, ctx())))
 assert(ids(Suggest.For(4, ctx({ prefs = { src = { vendor = "avoid" }, maxEffort = 5 } }))) == "195,196")
@@ -216,7 +217,7 @@ assert(n == 1)
 C_Item = { GetItemStats = function(link) if link == "item:140" then return { ITEM_MOD_AGILITY_SHORT = 25 } end end }
 W.ns.Fire("EG_ITEMS_LOADED")
 local glove = Suggest.For(10, ctx({ equipped = { [10] = { slot = 10, stats = { agi = 5 } } } }))
-assert(glove[1].itemID == 140 and math.abs(glove[1].gain - W.ns.Score.Pct(20, 5, 20)) < 1e-9, "live stats")
+assert(glove[1].itemID == 140 and math.abs(glove[1].gain - W.ns.Score.Pct(20 * agiW, 5 * agiW, 20)) < 1e-9, "live stats")
 C_Item = nil
 local wrist = { [9] = { slot = 9, stats = { agi = 5 } } }
 local rolled = Suggest.For(9, ctx({ equipped = wrist }))
@@ -302,6 +303,12 @@ table.remove(ticks, 1)()
 assert(fired == 1)
 S.fire("ITEM_DATA_LOAD_RESULT", 999999, true)
 assert(#ticks == 0, "items we did not ask for are ignored")
+SS.Load(777)
+S.fire("ITEM_DATA_LOAD_RESULT", 777, false)
+table.remove(ticks, 1)()
+local askedFor = #requests
+SS.Load(777)
+assert(#requests == askedFor, "an item the client has no data for is not asked for again")
 
 -- All: one cached table per generation, rows per slot; Top filters to the slot; prefs, items and quests clear it.
 local all = SS.All()
@@ -433,7 +440,7 @@ X.login()
 X.ns.Effects, X.ns.FxLeft = { [400] = { { k = "stat", s = "agi", v = 5, up = 1, n = "Quick" } } }, {}
 local neck = X.ns.Suggest.For(2, ctx())
 assert(ids(neck) == "400,404,403,401", ids(neck))
-assert(fxItems[400].itemID == nil and math.abs(neck[1].gain - X.ns.Score.Pct(9, 0, 20)) < 1e-9, "4 agi + 5 from the effect")
+assert(fxItems[400].itemID == nil and math.abs(neck[1].gain - X.ns.Score.Pct(9 * agiW, 0, 20)) < 1e-9, "4 agi + 5 from the effect")
 neck = X.ns.Suggest.For(2, ctx({ prefs = { src = { event = "normal" }, maxEffort = 5, onlyZone = false } }))
 assert(neck[1].itemID == 402 and neck[1].src.t == "drop", "events allowed")
 
@@ -541,5 +548,66 @@ for class, kit in pairs(PHYSICAL) do
 end
 local cat = ctx({ class = "DRUID", spec = "feralcat", level = 50, playerLevel = 50, zone = nil, cont = nil, equipped = {}, totals = {} })
 for i, r in ipairs(DR.ns.Suggest.For(16, cat)) do if i <= 3 then assert(r.itemID ~= 11750, "feral cat L50: Kindling Stave in the top 3") end end
+
+-- Copies of one item: every carried and banked roll is judged, the best is the row; a data row beside them only for a
+-- random-suffix item whose owned rolls are no upgrade. 600 ring and 602 chest roll; 601 ring and 603 chest do not.
+local WORLD = { { t = "world" } }
+local C = dofile(here .. "/wow.lua")(here .. "/..", { class = "ROGUE", level = 20, zones = zones, items = {
+	[600] = { slot = 11, cls = 4, sub = 0, rl = 10, rs = true, stats = {}, rsMean = { agi = 6 }, src = WORLD },
+	[601] = { slot = 11, cls = 4, sub = 0, rl = 10, stats = { agi = 6 }, src = WORLD },
+	[602] = { slot = 5, cls = 4, sub = 2, rl = 10, rs = true, stats = {}, rsMean = { agi = 9 }, src = WORLD },
+	[603] = { slot = 5, cls = 4, sub = 2, rl = 10, stats = { agi = 9 }, src = WORLD },
+} })
+C.login()
+local function roll(id, agi) return { itemID = id, link = id .. ":" .. agi, slot = id < 602 and 11 or 5, cls = 4, sub = id < 602 and 0 or 2, rl = 10, stats = { agi = agi } } end
+local function shown(slot, equipped, bags, bank, p)
+	local out = {}
+	for i, r in ipairs(C.ns.Suggest.For(slot, ctx({ equipped = equipped, bags = bags, bank = bank or {}, prefs = p }))) do out[i] = r.src.t .. " " .. (r.link or r.itemID) .. " @" .. r.slot end
+	return table.concat(out, ", ")
+end
+local plain = { [5] = { slot = 5, stats = { agi = 5 } }, [11] = { slot = 11, stats = { agi = 30 } }, [12] = { slot = 11, stats = { agi = 2 } } }
+local function hasRow(list, text) return (", " .. list .. ","):find(", " .. text .. ",", 1, true) ~= nil end
+for _, bags in ipairs({ { roll(602, 1), roll(602, 20) }, { roll(602, 20), roll(602, 1) } }) do
+	assert(shown(5, plain, bags) == "bag 602:20 @5, world 603 @5", "the better roll in either order: " .. shown(5, plain, bags))
+end
+assert(shown(5, plain, { roll(602, 12) }, { roll(602, 20) }) == "bank 602:20 @5, world 603 @5", "the better roll is banked")
+assert(shown(5, plain, { roll(602, 20) }, { roll(602, 20) }) == "bag 602:20 @5, world 603 @5", "a tie: the bags")
+assert(hasRow(shown(5, plain, { roll(602, 1) }), "world 602 @5"), "only a bad roll owned: another roll may be better")
+assert(shown(5, plain, { roll(603, 1) }) == "world 602 @5", "no random suffix: owned, so no data row")
+assert(not shown(5, plain, {}, { roll(602, 20) }, { src = { bank = "never" }, maxEffort = 5 }):find("602"), "an owned upgrade hidden by the settings gets no data row")
+local ringed = { [11] = { itemID = 600, slot = 11, stats = { agi = 2 } }, [12] = { slot = 11, stats = { agi = 30 } } }
+assert(hasRow(shown(11, ringed, { roll(600, 20) }), "bag 600:20 @11"), "a better roll of the worn ring")
+assert(not shown(11, ringed, { roll(600, 2) }):find("bag"), "the same roll as the worn ring")
+local good = { [11] = { itemID = 600, slot = 11, stats = { agi = 20 } }, [12] = { slot = 11, stats = { agi = 1 } } }
+assert(not shown(11, good, { roll(600, 20) }):find("bag"), "an identical second copy is never offered, also for the weak slot")
+good[11] = { itemID = 601, slot = 11, stats = { agi = 6 } }
+assert(not shown(11, good, {}):find("601"), "a worn ring without a random suffix: no data row")
+good[11] = { itemID = 600, slot = 11, stats = { agi = 6 }, rsMean = { agi = 6 } }
+assert(not shown(11, good, {}):find("600"), "a worn link without a roll is the data row")
+
+-- Plate before 40: a look-ahead row carries the level it is worn from, not its own required level.
+local PL = dofile(here .. "/wow.lua")(here .. "/..", { class = "WARRIOR", level = 38, items = { [610] = { slot = 8, cls = 4, sub = 4, rl = 30, stats = { str = 20 }, src = WORLD } } })
+PL.login()
+local plate = PL.ns.Suggest.For(8, ctx({ class = "WARRIOR", spec = "arms", level = 40, playerLevel = 38, equipped = {}, bags = { { itemID = 610, slot = 8, cls = 4, sub = 4, rl = 30, stats = { str = 20 } } } }))[1]
+assert(plate.src.t == "bag" and plate.rl == 40 and plate.future == 40, "plate is worn from 40")
+
+-- Bank cap: only gear counts, so 250 stacks of junk hide nothing.
+local bankGear, wasContainer, wasItem = { [6] = {} }, C_Container, C_Item
+for i = 1, 250 do bankGear[6][i] = "junk" end
+bankGear[6][251] = "gear"
+C_Container = { GetContainerNumSlots = function(bag) return bankGear[bag] and #bankGear[bag] or 0 end, GetContainerItemLink = function(bag, i) return bankGear[bag][i] end }
+C_Item = { GetItemInfoInstant = function(link) return 1, "", "", link == "gear" and "INVTYPE_CHEST" or "" end }
+C.fire("BANKFRAME_OPENED")
+assert(#C.ns.Char().bank == 1 and C.ns.Char().bank[1] == "gear", "junk is not saved")
+C.fire("BANKFRAME_CLOSED")
+C_Container, C_Item = wasContainer, wasItem
+
+-- The quest log clears the list: taking a quest makes it easier, dropping it the reverse.
+for _, event in ipairs({ "QUEST_ACCEPTED", "QUEST_REMOVED" }) do
+	local was = C.ns.Suggest.All()
+	assert(C.ns.Suggest.All() == was)
+	C.fire(event, 1)
+	assert(C.ns.Suggest.All() ~= was, event)
+end
 
 io.stdout:write("suggest_spec: all checks passed\n")

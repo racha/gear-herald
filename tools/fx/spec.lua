@@ -35,7 +35,7 @@ end
 
 -- Effect row; damage effects aim at the enemy (target 6) unless told otherwise.
 -- Fixture db: spells = { [id] = { e = { effect rows }, name, desc, aura = SpellAuraOptions, dur = seconds, cd = ms,
--- form = mask, sub = weapon subclass mask, creature = mask } }, items = { [id] = { ItemEffect rows } }, sets.
+-- auraDesc = aura text, form = mask, sub = weapon subclass mask, inv = inventory type mask, creature = mask } }, items = { [id] = { ItemEffect rows } }, sets.
 local function E(t)
 	local row = { index = 0, effect = 6, aura = 0, pts = 0, period = 0, trigger = 0, misc = 0, misc1 = 0, chain = 0, target = 1, coef = 0, apcoef = 0 }
 	for k, v in pairs(t) do row[k] = v end
@@ -53,7 +53,7 @@ local function fixture(spells, items, sets)
 		for i, e in ipairs(s.e or {}) do e.index = e.index ~= 0 and e.index or i - 1 end
 		db.effects[id] = s.e or {}
 		db.names[id] = { Name_lang = s.name or ("Spell " .. id) }
-		db.spells[id] = { Description_lang = s.desc or "" }
+		db.spells[id] = { Description_lang = s.desc or "", AuraDescription_lang = s.auraDesc }
 		if s.aura then
 			local a = { ProcChance = 0, ProcTypeMask_0 = 0, ProcCategoryRecovery = 0, SpellProcsPerMinuteID = 0 }
 			for k, v in pairs(s.aura) do a[k] = v end
@@ -67,6 +67,7 @@ local function fixture(spells, items, sets)
 		if s.cd then db.cooldowns[id] = { RecoveryTime = s.cd, CategoryRecoveryTime = 0 } end
 		if s.form then db.shapeshift[id] = { ShapeshiftMask_0 = s.form } end
 		if s.sub then db.equipped[id] = { EquippedItemClass = 2, EquippedItemSubclass = s.sub } end
+		if s.inv then db.equipped[id] = { EquippedItemClass = 2, EquippedItemInvTypes = s.inv } end
 		if s.creature then db.restrict[id] = { TargetCreatureType = s.creature } end
 	end
 	for setId, set in pairs(sets or {}) do
@@ -173,6 +174,25 @@ test("equip spell damage and other auras build-data counts are stats already; on
 	eq(res.leaves[1].class, "stat")
 	eq(entries({ [1] = { e = { E({ aura = 13, misc = 4, pts = 20 }), E({ aura = 99, pts = 30 }), E({ aura = 52, pts = 1 }) } } }, { kind = "set", spell = 1, at = 2 }),
 		{ { k = "stat", s = "sp_fire", v = 20, up = 1 }, { k = "stat", s = "ap", v = 30, up = 1 }, { k = "stat", s = "crit", v = 14, up = 1 } })
+end)
+
+test("combat rating aura (189): a stat already, on a set bonus its points as written; an unknown mask goes to AI", function()
+	local crit = { [1] = { e = { E({ aura = 189, misc = 1792, pts = 14 }) } } }
+	eq(run(crit, { kind = "equip", spell = 1 }).leaves[1].class, "stat")
+	eq(entries({ [1] = { e = { E({ aura = 189, misc = 224, pts = 5 }) } } }, { kind = "set", spell = 1, at = 2 }), { { k = "stat", s = "hit", v = 5, up = 1 } })
+	eq(run({ [1] = { e = { E({ aura = 189, misc = 1, pts = 5 }) } } }, { kind = "equip", spell = 1 }).ai, "equip aura 189")
+end)
+
+test("a stat for one kind of area is no stat; movement speed there still goes to AI", function()
+	local text = "In a Forest or Grassland area, Spirit increased by $w1."
+	local res = run({ [1] = { auraDesc = text, e = { E({ aura = 29, misc = 4, pts = 16 }), E({ aura = 85, pts = 9 }) } } }, { kind = "equip", spell = 1 })
+	eq(#res.entries, 0)
+	eq({ res.leaves[1].class, res.leaves[2].class }, { "zero", "zero" })
+	eq(run({ [1] = { auraDesc = text, e = { E({ aura = 129, pts = 5 }) } } }, { kind = "equip", spell = 1 }).ai, "equip aura 129")
+end)
+
+test("hit for the off hand alone is an entry, not a stat of the item", function()
+	eq(entries({ [1] = { inv = 1 << 22, e = { E({ aura = 54, pts = 2 }) } } }, { kind = "equip", spell = 1 }), { { k = "stat", s = "hit", v = 20, up = 1 } })
 end)
 
 test("stat versus creature types: one entry per type", function()

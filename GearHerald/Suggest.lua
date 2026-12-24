@@ -6,18 +6,20 @@
 --                            max(ctx.playerLevel, rl), or Judge's fromLevel when that is later (40 for an armor type), never
 --                            past ctx.level (one Score.Build per level). srcs = up to 3 visible sources, easiest first, copies
 --                            with .effort; src = srcs[1]. rl = the client's required level when it has the item (above 1), else
---                            Score.ReqLevel. empty = the slot holds nothing. future = rl when it is above ctx.playerLevel
---                            (a look-ahead row, the UI marks it). ctx = { class, level (may look ahead), spec,
+--                            Score.ReqLevel; the later level when an armor type is only worn from there. empty = the slot
+--                            holds nothing. future = rl when it is above ctx.playerLevel (a look-ahead row, the UI marks it). ctx = { class, level (may look ahead), spec,
 --                            faction, zone, cont, money, playerLevel?, prefs?, solo?, totals?, equipped?, bags?, skills?,
 --                            standing?, done?, onQuest?, bank? }; equipped/bags/bank default to what the player wears, carries and
 --                            kept in the bank (Score.FromLink entries), totals to the live ratings, solo to the prefs. A bank
 --                            item that is also in the bags shows once, as the bag row (src { t = "bank" }, effort 1 otherwise). reason is Judge's
 --                            note ("effects", "random"). A bind-on-pickup item's craft source needs ctx.skills to meet it
 --                            (Effort.Best bop). A Forever-new copy (dupOf) ranks right behind its sourced twin
---                            when both are listed.
+--                            when both are listed. Every carried and banked copy is judged: one row per itemID and target slot,
+--                            the best roll. An owned item has no data or AH row, except a random-suffix one of which no
+--                            owned roll is an upgrade.
 --   Suggest.All()            { [slot 1..18] = rows } for the player now (rings and trinkets share one list, each row on
 --                            the weaker slot of the pair); cached until gear, spec, level, carried gear (EG_BAGS_CHANGED),
---                            bank, ratings, prefs, AH scan, loaded items, zone key or a turned-in quest change.
+--                            bank, ratings, prefs, AH scan, loaded items, zone key, the quest log or a needed standing change.
 --   Suggest.Top(slot, n)     the first n rows of Suggest.All()[slot] that land on slot ({} when none).
 --   Suggest.Warm()           loads era/fx/stub items of the player's level window into the client cache in the background
 --                            (BATCH per TICK); EG_ITEMS_LOADED fires at most once per TICK while they arrive.
@@ -27,8 +29,8 @@
 --   Suggest.Bags()           equippable bag items as Score.FromLink entries, cached until EG_BAGS_CHANGED, gear or loaded items.
 --   EG_BAGS_CHANGED          fired at most once a frame after BAG_UPDATE_DELAYED, only when the carried gear links (bags
 --                            0-4, sorted) changed: junk loot and moves within the bags fire nothing.
---   Suggest.Bank()           the character bank's items as Score.FromLink entries, from ns.Char().bank (the links saved the last
---                            time the bank was open; a session table while the character's name is secret).
+--   Suggest.Bank()           the character bank's items as Score.FromLink entries, from ns.Char().bank (the gear links saved the
+--                            last time the bank was open; a session table while the character's name is secret).
 --                            Suggest.InBank(itemID) is true when one of them is that item. EG_BANK_CHANGED fires when the
 --                            saved list changes.
 --   Suggest.Ignored()        { [itemID] = true }: the items the player hid; never suggested (list, bags, AH, tooltips).
@@ -149,15 +151,19 @@ local function wornAt(ctx, rl) return math.min(math.max(ctx.playerLevel or ctx.l
 
 -- The row for one candidate seen from slot (nil when it is no upgrade or nothing visible sells it), judged at the level
 -- it is worn at (at = prepare's builder). Rings and trinkets look at both slots, so they land on the weaker one.
+-- nil, true: an upgrade, but every source is hidden.
 local function rowFor(id, item, slot, srcs, ctx, at, rl, bop)
 	local only = not PAIRED[item.slot] and slot or nil
 	local v = Score.Judge(item, at(wornAt(ctx, rl)), only)
 	-- An armor type the class wears only from 40 is worn from there, as Score.ForLink judges it.
-	if v.reason == "level" and v.fromLevel and v.fromLevel <= ctx.level then v = Score.Judge(item, at(v.fromLevel), only) end
+	if v.reason == "level" and v.fromLevel and v.fromLevel <= ctx.level then
+		rl = v.fromLevel
+		v = Score.Judge(item, at(rl), only)
+	end
 	if not v.canUse or not v.upgrade then return nil end
 
 	local src, effort, list = Effort.Best(srcs, ctx, ctx.faction, bop, ((ns.Items or NONE)[id] or NONE).il)
-	if not src then return nil end
+	if not src then return nil, true end
 
 	return { itemID = id, slot = v.slot, gain = v.gain, effort = effort, src = src, srcs = list, rl = rl, future = ctx.playerLevel and rl > ctx.playerLevel and rl or nil, rank = Effort.Rank(v.gain, effort), link = item.link, reason = v.reason, empty = v.empty }
 end
@@ -186,12 +192,10 @@ end
 
 local erred
 
-local function try(rows, fn, ...)
-	local ok, row = pcall(fn, ...)
-	if ok then
-		if row then rows[#rows + 1] = row end
-		return
-	end
+local function try(fn, ...)
+	local ok, row, hidden = pcall(fn, ...)
+	if ok then return row, hidden end
+
 	ns.debug("suggest: item skipped: %s", tostring(row))
 	if not erred then ns.log("an item could not be scored and was skipped: " .. tostring(row)) end
 	erred = true
@@ -225,28 +229,49 @@ end
 -- Ids the client said it has no data for (items Forever removed): never suggested again this session.
 local missing = {}
 
+local function sameStats(a, b)
+	for key, x in pairs(a) do if b[key] ~= x then return false end end
+	for key in pairs(b) do if a[key] == nil then return false end end
+	return true
+end
+
+-- Another roll of the item can be better than the one the player has.
+local function rolls(id) return ((ns.Items or NONE)[id] or NONE).rs end
+
 local function slotRows(slot, ctx, at, bags, bank, worn)
-	-- Hidden items read as already seen, so neither a bag entry nor a candidate row is made for them. Bags go first: an
-	-- item in both places is the bag row. What the pair's slots hold is seen too: a ring judged from 11 may land on 12.
-	local rows, seen = {}, setmetatable({}, { __index = Suggest.Ignored() })
-	-- ponytail: a second copy of a worn ring, trinket or one-hander is never offered; count copies if players ask.
-	for _, s in ipairs(OTHER[slot] and { slot, OTHER[slot] } or NONE) do
-		local id = (worn[s] or NONE).itemID
-		if id then seen[id] = true end
+	-- seen = no data row: hidden items, and what the player has unless another roll can be better. The pair's other slot
+	-- counts as worn too: a ring judged from 11 may land on 12.
+	local ignored, rows, best = Suggest.Ignored(), {}, {}
+	local seen, on = setmetatable({}, { __index = ignored }), {}
+	for _, s in ipairs(OTHER[slot] and { slot, OTHER[slot] } or NONE) do on[#on + 1] = worn[s] end
+	-- A worn link without a roll (rsMean) scores as the data row does.
+	for _, w in ipairs(on) do if w.itemID and (w.rsMean or not rolls(w.itemID)) then seen[w.itemID] = true end end
+
+	-- ponytail: a second copy of a worn ring, trinket or one-hander with the same stats is never offered; count copies if
+	-- players ask.
+	local function isWorn(entry)
+		for _, w in ipairs(on) do if w.itemID == entry.itemID and sameStats(w.stats or NONE, entry.stats or NONE) then return true end end
+		return false
 	end
+	-- Bags go first, so they win a tie with the bank.
 	for _, list in ipairs({ bags, bank }) do
 		local src = list == bags and BAG_SRC or BANK_SRC
 		for _, entry in ipairs(list) do
-			if not seen[entry.itemID] and goesIn(entry.slot, ctx.class, slot) then
-				seen[entry.itemID] = true
-				try(rows, rowFor, entry.itemID, entry, slot, src, ctx, at, Score.ReqLevel(entry))
+			local id = entry.itemID
+			if not ignored[id] and goesIn(entry.slot, ctx.class, slot) then
+				local row, hidden
+				if not isWorn(entry) then row, hidden = try(rowFor, id, entry, slot, src, ctx, at, Score.ReqLevel(entry)) end
+				if row or hidden or not rolls(id) then seen[id] = true end
+				local key = row and id .. ":" .. row.slot
+				if row and (not best[key] or row.gain > best[key].gain) then best[key] = row end
 			end
 		end
 	end
+	for _, row in pairs(best) do rows[#rows + 1] = row end
 
 	local items = ns.Items or NONE
 	for _, id in ipairs(indexFor(ctx.class)[slot] or NONE) do
-		if not seen[id] and not missing[id] then try(rows, candidate, id, items[id], slot, ctx, at) end
+		if not seen[id] and not missing[id] then rows[#rows + 1] = try(candidate, id, items[id], slot, ctx, at) end
 	end
 	table.sort(rows, better)
 	twinsFirst(rows)
@@ -290,7 +315,7 @@ end
 local cache, cacheZone, ratings, ratingsDirty
 
 local function clear() cache = nil end
-for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "EG_BAGS_CHANGED", "EG_BANK_CHANGED", "EG_PREFS_CHANGED", "EG_AH_SCANNED", "EG_ITEMS_LOADED", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED", "MERCHANT_CLOSED", "CURRENCY_DISPLAY_UPDATE" }) do ns.On(event, clear) end
+for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_SPEC_CHANGED", "PLAYER_LEVEL_UP", "EG_BAGS_CHANGED", "EG_BANK_CHANGED", "EG_PREFS_CHANGED", "EG_AH_SCANNED", "EG_ITEMS_LOADED", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN", "SKILL_LINES_CHANGED", "MERCHANT_CLOSED", "CURRENCY_DISPLAY_UPDATE" }) do ns.On(event, clear) end
 
 -- The ratings Score.Caps reads (melee and spell hit, expertise, defense); no other rating moves a score.
 local CAP_RATINGS = { CR_HIT_MELEE or 6, CR_HIT_SPELL or 8, CR_EXPERTISE or 24, CR_DEFENSE_SKILL or 2 }
@@ -393,6 +418,9 @@ function Suggest.Warming() return warming end
 
 -- One item the client has not loaded (a worn piece the data lacks): load it, and the page refreshes when it lands.
 function Suggest.Load(id)
+	-- A failed load fires EG_ITEMS_LOADED as well, and whoever redraws on it would ask again without end.
+	if missing[id] then return end
+
 	waiting[id] = true
 	pcall(C_Item.RequestLoadItemDataByID, id)
 end
@@ -433,8 +461,13 @@ function Suggest.Bags()
 	return out
 end
 
--- The carried gear links, sorted: looting junk or moving gear between slots leaves it alone. A link the client cannot
--- place counts as gear, so an unknown item never hides a change.
+-- A link the client cannot place counts as gear, so an unknown item never hides a change.
+local function isGear(link)
+	local ok, _, _, _, loc = pcall(C_Item.GetItemInfoInstant, link)
+	return not ok or ns.Secret(loc) or Score.INVTYPE[loc] ~= nil
+end
+
+-- The carried gear links, sorted: looting junk or moving gear between slots leaves it alone.
 local function bagSignature()
 	local links, get = {}, C_Container
 	if not get then return "" end
@@ -442,10 +475,7 @@ local function bagSignature()
 	for bag = 0, 4 do
 		for i = 1, get.GetContainerNumSlots(bag) or 0 do
 			local link = get.GetContainerItemLink(bag, i)
-			if link and not ns.Secret(link) then
-				local ok, _, _, _, loc = pcall(C_Item.GetItemInfoInstant, link)
-				if not ok or ns.Secret(loc) or Score.INVTYPE[loc] then links[#links + 1] = link end
-			end
+			if link and not ns.Secret(link) and isGear(link) then links[#links + 1] = link end
 		end
 	end
 	table.sort(links)
@@ -471,7 +501,7 @@ end)
 for _, event in ipairs({ "PLAYER_EQUIPMENT_CHANGED", "EG_ITEMS_LOADED" }) do ns.On(event, function() bagCache = nil end) end
 
 ---------------------------------------------------------------------------------------------------------------------
--- Bank: the links of the character bank tabs, saved while the bank is open (the client reads no bank slot otherwise)
+-- Bank: the gear links of the character bank tabs, saved while the bank is open (the client reads no bank slot otherwise)
 
 -- Enum.BagIndex.CharacterBankTab_1 .. _9; the warband tabs after them are not ours.
 local FIRST_TAB, LAST_TAB, BANK_CAP = 6, 14, 200
@@ -515,7 +545,7 @@ local function snapshotBank()
 		slots = slots + size
 		for i = 1, size do
 			local ok, link = pcall(get.GetContainerItemLink, bag, i)
-			if ok and type(link) == "string" and not ns.Secret(link) and #links < BANK_CAP then links[#links + 1] = link end
+			if ok and type(link) == "string" and not ns.Secret(link) and #links < BANK_CAP and isGear(link) then links[#links + 1] = link end
 		end
 	end
 	if slots == 0 then return end
@@ -554,6 +584,35 @@ local function skill(id)
 end
 
 local function standing(id) return C_Reputation.GetFactionDataByID(id).reaction end
+
+-- The player's standing with every faction a source asks for (19 in the data). UPDATE_FACTION fires on every kill: one
+-- look a frame, and only a standing that moved clears the caches. An unreadable one keeps its last value.
+local standings, standingsQueued
+
+local function checkStandings()
+	standingsQueued = false
+	if not standings then
+		standings = {}
+		for _, item in pairs(ns.Items or NONE) do
+			for _, s in ipairs(item.src or NONE) do if s.rep then standings[s.rep.f] = false end end
+		end
+	end
+
+	local moved = false
+	for id, old in pairs(standings) do
+		local ok, now = pcall(standing, id)
+		if ok and not ns.Secret(now) and now and now ~= old then standings[id], moved = now, true end
+	end
+	if moved then ns.Fire("EG_PREFS_CHANGED") end
+end
+
+ns.On("UPDATE_FACTION", function()
+	if standingsQueued then return end
+
+	standingsQueued = true
+	C_Timer.After(0, checkStandings)
+end)
+
 local function done(id) return C_QuestLog.IsQuestFlaggedCompleted(id) end
 local function onQuest(id) return C_QuestLog.IsOnQuest(id) end
 

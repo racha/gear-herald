@@ -1,5 +1,53 @@
 # Changelog
 
+## 1.2.0 — 2026-12-24
+
+### New
+
+- **Herald Tips** (Settings, Casual by default): Gear Herald now and then points out upgrades you can go get: when you level up, enter a zone at your level, leave a dungeon with upgrades left, die a few times, or a slot falls behind. A callout over the Character button opens the new Herald Tips view on the List tab; Detailed adds per-slot lines with item links and a [Track] link in chat. Never in combat, dungeons or battlegrounds, at most one tip every 5 minutes, never the same one twice.
+- Herald Tips setup: a one-time window explains tips and lets you keep them on or turn them off. /gh tips onboard opens it again.
+- Groups in the Herald Tips view can be collapsed, and a group's header stays in view while you scroll through it.
+- **Rings, trinkets and one-handers** show a line for each of your two worn items, by name.
+
+### Fixes
+
+- Items with an unknown random suffix ("of the Monkey", "of the Owl") show the range of their possible rolls instead of one average number.
+- **Herald Tips** lists an upgrade under every dungeon that has one for the slot. Before, each slot counted for a single dungeon, so good drops elsewhere were left out.
+- **Rolled greens** ("of the Elder", "of the Bear") are scored with the stats on that item, in your bags and on your character. Before, every roll counted as an average one.
+- **Items in front of you** (loot, rolls, vendors, quest rewards, bags, the Auction House) are marked as upgrades even when you set their source to Never, and the tooltip says so for ones you can wear soon.
+- **Need/Greed:** an upgrade you can wear within a few levels reads "Need · +31% at 27" instead of "Greed · not for you".
+- **Hidden items** get no arrow, Auction House mark or quest pick any more, and their tooltip says "Hidden in Gear Herald".
+- Shirts and tabards without stats no longer read "New: fills your empty Shirt slot".
+- Vendor and quest reward arrows show on the first visit, also for items the game was still loading.
+- A second copy of an item you wear is compared with your gear instead of being read as the worn one.
+- The upgrade detail says when a random-suffix item's gain is an average, and shows the range under it.
+- The upgrade detail has no Get Item button for items already in your bags or bank.
+- **Herald Tips:** an open tip follows changes to your gear and closes when it no longer applies, and C opens the Tips view only for a few seconds after an alert.
+- The Auction House Upgrades tab updates while it is open when you change gear, bags, spec or settings, level up, open your bank or learn a skill.
+- "Gear obtained" and "Show in Gear Herald" open the item even when the Herald Tips view is up.
+- The guide of a tracked item follows your level, gear, gold and tokens while it is open.
+- Controller: turning the Gamepad UI on at the Auction House makes R3 open the Upgrades tab at once.
+- Controller: changing the Tips mode in Settings shows or hides the rows that depend on it at once.
+- With several rolls of the same item, the best one in your bags or bank is suggested, even when you wear a weaker roll.
+- A tracked random-suffix item is done only when you get a roll that is an upgrade.
+- Enchant advice no longer suggests replacing a hit enchant you need to stay at the hit cap.
+- Off-spec advice skips gear your professions can't use, and counts the hit on the off-spec set instead of the gear you wear.
+- With look-ahead on, plate and mail you can only wear from 40 say level 40.
+- Tooltips follow the reputation you earn, a fresh Auction House scan, and which bind-on-pickup crafts you can make.
+- The Auction House Upgrades tab lists every upgrade on sale, even when a quest or vendor is easier.
+- **Herald Tips** always finds upgrades in your bags, and updates when you take a quest or can afford a vendor item.
+- A bank full of materials no longer hides the gear in it.
+- **Retribution:** Intellect counts for nothing from 30 to 34 and for less than before from 35 to 54, as the sims measure it, so cloth with Intellect ranks lower there.
+- **Raid items:** Stillwater Striders count their crit, Rumination its extra strikes, and Vaelorian's Clutches their hit for the off hand only. Bonuses that work in one kind of area (snow, swamp, mountains) no longer count everywhere.
+
+### Build
+
+- **Rebuilt for the December patches:** item, effect and quest data from game build 1.60.1.71619 (hotfix 115252, December 22), checked against an in-game read of every item from earlier in December.
+- **Every sim run again** for the December changes, and the specs changed on December 15 and 22 (all Mage and Warrior damage specs among them) once more: 117,097 gear simulations and 614 million fights, about 387 years of simulated combat. Across all runs so far that is over 1.9 billion fights and over 1,250 years.
+- **Weights learned again** from the new sims for Marksmanship, Combat, Destruction and Balance. Each kept only because its held-out tests improved. Tank weights are unchanged.
+- **Item effect values** (procs, on-use, set bonuses) re-estimated for 552 effects to match the new weights.
+- **The 500 locked test cases** rebuilt from the new sims and checked blind by an AI judge: 461 pass.
+
 ## 1.2.0-beta.1 — 2026-12-07
 
 ### New

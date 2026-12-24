@@ -148,6 +148,46 @@ local ids = {}
 for i, row in ipairs(rows) do ids[i] = row.itemID end
 assert(table.concat(ids, ",") == "4,6,3,5,2,20", table.concat(ids, ","))
 assert(rows[1].price == nil and rows[2].price == 50 and rows[1].group == "Chest" and rows[6].group == "Finger")
+assert(rows[1].lo == nil and rows[1].hi == nil, "no random suffix: no range")
+
+-- A live offer lists the row on its price though a quest is the easier source, as a copy; never for a bank row, nor with
+-- the AH on Never; a bag row stays one.
+local shared = { r(100, 5, "quest", nil, 9), r(101, 5, "bag", nil, 8), r(102, 5, "bank", nil, 7), r(103, 5, "vendor", 9, 6) }
+local cacheWas, ahWas = W.ns.AHCache, W.ns.db.prefs.src.ah
+W.ns.AHCache = { [100] = { price = 40, seen = 1 }, [101] = { price = 40, seen = 1 }, [102] = { price = 40, seen = 1 } }
+local function one(slot) return slot == 5 and shared or {} end
+rows = AH.Rows({ level = 20 }, one)
+assert(#rows == 2 and rows[1].itemID == 101 and rows[1].src.t == "bag" and rows[1].price == nil, "the bag row")
+assert(rows[2].itemID == 100 and rows[2].price == 40 and rows[2].src.t == "ah" and rows[2].src.cost == 40 and rows[2].src.effort == rows[2].effort, "the offer")
+assert(rows[2] ~= shared[1] and shared[1].src.t == "quest" and shared[1].price == nil and shared[1].group == nil and shared[2].group == nil, "the list's rows are untouched")
+W.ns.db.prefs.src.ah = "never"
+assert(#AH.Rows({ level = 20 }, one) == 1, "AH on Never")
+W.ns.AHCache, W.ns.db.prefs.src.ah = cacheWas, ahWas
+
+-- A random-suffix row (rsMean) gets lo, hi from Score.Range at its future level (one State per level), else now.
+local Score = W.ns.Score
+local realRange, realState, realCurrent = Score.Range, Score.State, Score.Current
+local asked, states = {}, 0
+Score.Current = function() return "now" end
+Score.State = function(level) states = states + 1 return "at" .. level end
+Score.Range = function(id, st, slot) asked[#asked + 1] = id .. " " .. st .. " " .. slot return -8, 31 end
+W.ns.Items[106], W.ns.Items[107], W.ns.Items[108] = { rsMean = {} }, { rsMean = {} }, { rsMean = {} }
+local function later(id, slot)
+	local row = r(id, slot, "ah", 5)
+	row.future = 24
+	return row
+end
+local function rs(slot)
+	if slot == 5 then return { r(106, 5, "ah", 5), r(100, 5, "ah", 9) } end
+	if slot == 7 then return { later(107, 7) } end
+	if slot == 8 then return { later(108, 8) } end
+	return {}
+end
+rows = AH.Rows({}, rs)
+assert(rows[1].itemID == 106 and rows[1].lo == -8 and rows[1].hi == 31 and rows[2].lo == nil, "the rs row only")
+assert(table.concat(asked, ",") == "106 now 5,107 at24 7,108 at24 8" and states == 1, table.concat(asked, ","))
+Score.Range, Score.State, Score.Current = realRange, realState, realCurrent
+W.ns.Items[106], W.ns.Items[107], W.ns.Items[108] = nil, nil, nil
 
 -- Sort: a stable copy; price counts bags as 0; names case-blind with uncached names last both ways; level; gain.
 local function order(list)

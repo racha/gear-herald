@@ -29,12 +29,14 @@ Effort.lua
 Suggest.lua
 Enchant.lua
 Track.lua
+Tips.lua
 AH.lua
 Debug.lua
 UI\Pad.lua
 UI\CharDetail.lua
 UI\CharSettings.lua
 UI\CharTracked.lua
+UI\Tips.lua
 UI\CharPage.lua
 UI\Tooltip.lua
 UI\Arrows.lua
@@ -44,3 +46,4 @@ WhatsNew.lua
 UI\WhatsNew.lua
 UI\AHTab.lua
 UI\Guide.lua
+UI\TipsIntro.lua

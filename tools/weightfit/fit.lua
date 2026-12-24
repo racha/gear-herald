@@ -96,7 +96,13 @@ local AVOID = { def = true, dodge = true, parry = true, block = true, blockvalue
 local OFF = {
 	caster = { str = true, agi = true, ap = true, rap = true, dps = true, rdps = true, expertise = true, def = true, dodge = true, parry = true, block = true, blockvalue = true },
 	nomana = { int = true, spi = true, sp = true, heal = true, mp5 = true },
+	-- Hunter shots and stings carry no spell power coefficient in the sim (Arcane Shot, Serpent Sting: RAP only).
+	hunter = { sp = true, heal = true },
 }
+local function offKeys(class, spec)
+	if spec.role == "caster" or spec.role == "healer" then return OFF.caster end
+	return NO_MANA[class] and OFF.nomana or class == "HUNTER" and OFF.hunter or {}
+end
 -- tests/wow.lua replaces print with a line collector.
 local function say(s) io.write(s, "\n") end
 
@@ -503,7 +509,7 @@ local function fit()
 			-- from melee stats or a melee weapon (wand only), specs without mana nothing from spell stats, non-tanks nothing from tank stats.
 			for k, v in pairs(spec.max) do if v == 0 then used[k] = nil end end
 			if FERAL[key] then used.dps = nil end
-			local off = (spec.role == "caster" or spec.role == "healer") and OFF.caster or NO_MANA[class] and OFF.nomana or {}
+			local off = offKeys(class, spec)
 			for k in pairs(off) do used[k] = nil end
 			if not spec.tank then for k in pairs(AVOID) do used[k] = nil end end
 			set.keys, set.start = {}, start
@@ -935,7 +941,7 @@ local function fit60()
 		-- As fit: zeros stay zero, forms ignore weapon DPS, role rules; the wand weight at 60 is Score.Resolve's own.
 		for k, v in pairs(spec.max) do if v == 0 then used[k] = nil end end
 		if FERAL[key] then used.dps = nil end
-		local off = (spec.role == "caster" or spec.role == "healer") and OFF.caster or NO_MANA[class] and OFF.nomana or {}
+		local off = offKeys(class, spec)
 		for k in pairs(off) do used[k] = nil end
 		if not spec.tank then for k in pairs(AVOID) do used[k] = nil end end
 		used.wand = nil
@@ -1243,7 +1249,7 @@ local function fitSim()
 				end
 				-- fit's rules, except that a feral form may weigh weapon DPS (the engine prices the cat paw on it), from 0.
 				for k, v in pairs(spec.max) do if v == 0 then used[k] = nil end end
-				local off = (spec.role == "caster" or spec.role == "healer") and OFF.caster or NO_MANA[class] and OFF.nomana or {}
+				local off = offKeys(class, spec)
 				for k in pairs(off) do used[k] = nil end
 				if not spec.tank then for k in pairs(AVOID) do used[k] = nil end end
 				used.wand = nil

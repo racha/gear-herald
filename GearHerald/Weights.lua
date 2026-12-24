@@ -92,7 +92,8 @@ ns.Fx = {
 local holy = { holy = 1 }
 ns.SchoolShare = {
 	MAGE = { fire = { fire = 1, under40 = 0.15 }, frost = { frost = 1, under40 = 0.15 }, arcane = { arcane = 1, under40 = 0.15 } },
-	WARLOCK = { affl = { shadow = 0.85, fire = 0.15 }, demo = { shadow = 0.85, fire = 0.15 }, destro = { shadow = 0.5, fire = 0.5 } },
+	-- Demonology plays the fire brand build (Searing Pain, Immolate, Soul Fire): 75% of its own damage is fire in the sim.
+	WARLOCK = { affl = { shadow = 0.85, fire = 0.15 }, demo = { shadow = 0.25, fire = 0.75 }, destro = { shadow = 0.5, fire = 0.5 } },
 	PRIEST = { shadow = { shadow = 1 }, holy = { holy = 0.1 }, disc = { holy = 0.1 } },
 	SHAMAN = { ele = { nature = 0.85, fire = 0.1, frost = 0.05 }, enh = { nature = 0.5, fire = 0.3 } },
 	DRUID = { balance = { nature = 0.5, arcane = 0.5 } },
@@ -111,7 +112,7 @@ end
 ns.Weights = {
 	WARRIOR = {
 		arms = spec("Arms", "melee", { str = 1, hit = 1.1, crit = 1, expertise = 1, agi = 0.8, haste = 0.8, ap = 0.45, sta = 0.1, dps = 5 }, { twoHand = "yes", slow = true }),
-		fury = spec("Fury", "melee", { str = 1, hit = 1.1, expertise = 1.1, crit = 1, haste = 0.8, agi = 0.8, ap = 0.45, sta = 0.1, dps = 5 }, { offhand = "weapon", dw = true, slow = true }),
+		fury = spec("Fury", "melee", { str = 1, hit = 1.1, expertise = 1.1, crit = 1, haste = 0.8, agi = 0.8, ap = 0.45, sta = 0.1, dps = 5 }, { twoHand = "no", offhand = "weapon", dw = true, slow = true }),
 		prot = spec("Protection", "tank", { sta = 1, str = 0.6, expertise = 1.5, hit = 0.8, crit = 0.5, agi = 0.4, block = 0.3, def = 0.6, dodge = 0.563, parry = 0.2, blockvalue = 0.15, armor = 0.02, dps = 1 }, { twoHand = "no", offhand = "shield" }),
 	},
 	PALADIN = {
@@ -122,7 +123,7 @@ ns.Weights = {
 	HUNTER = {
 		bm = spec("Beast Mastery", "ranged", { agi = 1, hit = 1.4, crit = 0.9, expertise = 0.7, int = 0.6, haste = 0.4, rap = 0.3, ap = 0.3, mp5 = 0.25, rdps = 5.5, dps = 0.1 }, { offhand = "weapon", dw = true }),
 		mm = spec("Marksmanship", "ranged", { agi = 1, hit = 1.1, crit = 0.85, int = 0.6, haste = 0.4, expertise = 0.3, rap = 0.3, ap = 0.3, rdps = 6, dps = 0.1 }, { offhand = "weapon", dw = true }),
-		sv = spec("Survival", "ranged", { agi = 1, crit = 0.8, int = 0.65, expertise = 0.6, haste = 0.4, mp5 = 0.4, rap = 0.2, ap = 0.2, str = 0.17, rdps = 5, dps = 0.15 }, { offhand = "weapon", dw = true }),
+		sv = spec("Survival", "ranged", { agi = 1, hit = 1.1, crit = 0.8, int = 0.65, expertise = 0.6, haste = 0.4, mp5 = 0.4, rap = 0.2, ap = 0.2, str = 0.17, rdps = 5, dps = 0.15 }, { offhand = "weapon", dw = true }),
 	},
 	ROGUE = {
 		assa = spec("Assassination", "melee", { agi = 1, expertise = 1.45, hit = 0.95, crit = 0.9, haste = 0.7, str = 0.55, ap = 0.5, dps = 4.4 }, { twoHand = "no", offhand = "weapon", dw = true, dagger = true }),
